@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.9] - 2026-12-07
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Map file colors to lule defined palette
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Drop github nix-cache, built by muros
+- Build releases on build.bresilla.com
+- Publish to cache.bresilla.com
+- Retain five package revisions
+
 ## [0.1.8] - 2026-10-04
 
 ### <!-- 6 -->🧪 Testing
