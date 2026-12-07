@@ -432,3 +432,26 @@ test_a_size_that_is_not_one_is_refused :: proc(t: ^testing.T) {
 		testing.expectf(t, !ok, "accepted %q as a size", text)
 	}
 }
+
+@(test)
+test_cube_maps_into_lule_defined_range :: proc(t: ^testing.T) {
+	samples := [?][3]u8{
+		{0x70, 0x15, 0x16}, // ruby
+		{0xb3, 0x0b, 0x00}, // pdf
+		{0xb0, 0x72, 0x19}, // java
+		{0x4f, 0x5d, 0x95}, // php
+		{0x66, 0x33, 0x99}, // css
+		{0x75, 0x75, 0x75}, // log
+		{0x89, 0xe0, 0x51}, // shell
+		{0x0d, 0xb7, 0xed}, // docker
+	}
+	for rgb_in in samples {
+		c := cube(rgb_in[0], rgb_in[1], rgb_in[2])
+		testing.expect_value(t, c.kind, Color_Kind.Indexed)
+		testing.expectf(t, c.index >= 16 && c.index <= 39, "index %d outside 16..39", c.index)
+	}
+	// Neutral gray lands on defined gray 17; dark saturated ruby stays chromatic.
+	testing.expect_value(t, cube(0x75, 0x75, 0x75).index, u8(17))
+	testing.expect(t, cube(0x70, 0x15, 0x16).index != 17)
+	testing.expect(t, cube(0x4f, 0x5d, 0x95).index != 17)
+}

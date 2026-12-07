@@ -85,15 +85,17 @@ tree_row_node :: proc(state: ^Tree_Tab, row: ^model.Tree_Row, width: int, alloca
 		chevron = row.expanded ? "▾ " : "▸ "
 	}
 	icon := model.file_icon(row.name, row.is_dir, row.expanded)
+	is_hidden := strings.has_prefix(row.name, ".")
 	icon_style := tree_icon_style(icon)
-	// A directory takes the accent for both glyph and name; a file takes its own type
-	// colour for both, so icon and name always agree about what the row is.
-	name_style := icon_style
+	name_style := tui.Style{fg = is_hidden ? tui.HIDDEN_FG : tui.RAMP_TEXT}
+	chevron_style := tui.Style{fg = tui.RAMP_BORDER}
 	if row.is_dir {
-		icon_style = tui.Style{fg = tui.ACCENT}
-		name_style = tui.Style{fg = tui.ACCENT}
+		dir_attrs := tui.Attributes{} if is_hidden else tui.Attributes{.Bold}
+		icon_style = tui.Style{fg = tui.ACCENT, attrs = dir_attrs}
+		name_style = tui.Style{fg = tui.ACCENT, attrs = dir_attrs}
+		chevron_style = tui.Style{fg = tui.ACCENT}
 	}
-	guide_style := tui.Style{fg = tui.RAMP_BORDER, attrs = {.Dim}}
+	guide_style := tui.Style{fg = tui.RAMP_BORDER}
 
 	lines := tree_name_lines(row, width)
 	rows := make([dynamic]tui.Node, allocator)
@@ -103,7 +105,7 @@ tree_row_node :: proc(state: ^Tree_Tab, row: ^model.Tree_Row, width: int, alloca
 		defer delete(children)
 		if index == 0 {
 			append(&children, tui.owned_text(tree_guides(row, allocator), guide_style))
-			append(&children, tui.text(chevron, tui.Style{attrs = {.Dim}}))
+			append(&children, tui.text(chevron, chevron_style))
 			append(&children, tui.text(icon.glyph, icon_style))
 			append(&children, tui.text(" "))
 		} else {

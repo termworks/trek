@@ -553,3 +553,49 @@ test_every_builtin_tab_carries_an_icon :: proc(t: ^testing.T) {
 		testing.expectf(t, tui.text_width(tab.icon) == 1, "%s icon is %d cells wide", tab.name, tui.text_width(tab.icon))
 	}
 }
+
+@(test)
+test_tree_row_colors_use_accent_dirs_and_readable_files :: proc(t: ^testing.T) {
+	root := tabs_test_root(t)
+	defer { _ = os.remove_all(root); delete(root) }
+	dir := tabs_test_join(root, "src")
+	defer delete(dir)
+	_ = os.make_directory(dir)
+	file := tabs_test_join(root, "main.rs")
+	defer delete(file)
+	_ = os.write_entire_file_from_string(file, "")
+	hidden := tabs_test_join(root, ".env")
+	defer delete(hidden)
+	_ = os.write_entire_file_from_string(hidden, "")
+
+	state := tree_tab_new(root, show_hidden = true)
+	defer tree_destroy_proc(rawptr(state))
+	rows := tree_rows_proc(rawptr(state), 80, context.allocator)
+	defer rows_destroy(&rows)
+
+	buffer: tui.Buffer
+	tui.buffer_init(&buffer, 40, 1)
+	defer tui.buffer_destroy(&buffer)
+	layout: tui.Layout
+	tui.layout_init(&layout)
+	defer tui.layout_destroy(&layout)
+
+	for &row in rows {
+		tui.buffer_clear(&buffer)
+		tui.layout_clear(&layout)
+		tui.render_node(&buffer, &layout, &row.node, tui.Rect{width = 40, height = 1}, tui.PLAIN_STYLE)
+		icon, _ := tui.buffer_get(&buffer, 2, 0)
+		name, _ := tui.buffer_get(&buffer, 4, 0)
+		if row.is_dir {
+			testing.expect_value(t, icon.style.fg, tui.ACCENT)
+			testing.expect_value(t, name.style.fg, tui.ACCENT)
+			testing.expect(t, .Bold in name.style.attrs)
+		} else if strings.has_suffix(row.path, ".env") {
+			testing.expect(t, icon.style.fg.index >= 16 && icon.style.fg.index <= 39)
+			testing.expect_value(t, name.style.fg, tui.HIDDEN_FG)
+		} else {
+			testing.expect(t, icon.style.fg.index >= 16 && icon.style.fg.index <= 39)
+			testing.expect_value(t, name.style.fg, tui.RAMP_TEXT)
+		}
+	}
+}

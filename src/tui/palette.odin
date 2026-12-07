@@ -22,6 +22,7 @@ RAMP_FAINT :: Color{kind = .Indexed, index = 241}
 RAMP_MUTED :: Color{kind = .Indexed, index = 245}
 RAMP_TEXT :: Color{kind = .Indexed, index = 250}
 RAMP_BRIGHT :: Color{kind = .Indexed, index = 255}
+HIDDEN_FG :: Color{kind = .Indexed, index = 8}
 
 SELECTED_BG :: RAMP_SELECT
 HOVER_BG :: RAMP_HOVER
