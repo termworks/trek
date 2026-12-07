@@ -142,13 +142,13 @@ changes_entry_node :: proc(state: ^Changes_Tab, entry: ^gitcore.File_Entry, widt
 			if gap := strings.index_byte(line, ' '); gap >= 0 {
 				append(&children, tui.owned_text(strings.clone(line[:gap], allocator)))
 				append(&children, tui.text(" "))
-				append(&children, tui.owned_text(strings.clone(line[gap + 1:], allocator), tui.Style{fg = tui.RAMP_FAINT, attrs = {.Dim}}))
+				append(&children, tui.owned_text(strings.clone(line[gap + 1:], allocator), tui.Style{fg = tui.RAMP_FAINT}))
 			} else {
 				append(&children, tui.owned_text(strings.clone(line, allocator)))
 			}
 		} else {
 			append(&children, tui.priority(tui.transparent(CHANGES_ENTRY_PREFIX), 100, allocator))
-			append(&children, tui.owned_text(strings.clone(line, allocator), tui.Style{fg = tui.RAMP_FAINT, attrs = {.Dim}}))
+			append(&children, tui.owned_text(strings.clone(line, allocator), tui.Style{fg = tui.RAMP_FAINT}))
 		}
 		append(&children, tui.spacer())
 		append(&children, tui.priority(tui.transparent(2), 100, allocator))
@@ -158,11 +158,11 @@ changes_entry_node :: proc(state: ^Changes_Tab, entry: ^gitcore.File_Entry, widt
 }
 
 changes_message_node :: proc(state: ^Changes_Tab, allocator: runtime.Allocator) -> tui.Node {
-	border := tui.Style{fg = tui.RAMP_BORDER, attrs = {.Dim}}
+	border := tui.Style{fg = tui.RAMP_BORDER}
 	message := string(state.message[:])
 	content := tui.text(message)
 	if message == "" {
-		content = tui.text("Commit message", tui.Style{fg = tui.RAMP_FAINT, attrs = {.Dim, .Italic}})
+		content = tui.text("Commit message", tui.Style{fg = tui.RAMP_FAINT, attrs = {.Italic}})
 	}
 	return tui.column([]tui.Node{
 		tui.row([]tui.Node{tui.text("┌", border), tui.fill('─', border), tui.text("┐", border)}, allocator),
@@ -179,7 +179,7 @@ changes_message_node :: proc(state: ^Changes_Tab, allocator: runtime.Allocator) 
 changes_commit_node :: proc(state: ^Changes_Tab, allocator: runtime.Allocator) -> tui.Node {
 	label := fmt.aprintf(" Commit %d staged ", len(state.status.staged), allocator = allocator)
 	style := tui.Style{fg = tui.BUTTON_FG, bg = tui.BUTTON_BG, attrs = {.Bold}}
-	if len(state.status.staged) == 0 do style = tui.Style{fg = tui.RAMP_FAINT, attrs = {.Dim}}
+	if len(state.status.staged) == 0 do style = tui.Style{fg = tui.RAMP_FAINT}
 	return tui.row([]tui.Node{
 		tui.spacer(),
 		tui.styled(changes_owned_text(label), style, allocator),
@@ -225,7 +225,7 @@ changes_rows_proc :: proc(data: rawptr, width: int, allocator: runtime.Allocator
 	rows := make([dynamic]Row, allocator)
 	if !state.has_repo {
 		id := strings.clone(" Not a git repository", allocator)
-		append(&rows, Row{id = id, path = strings.clone(id, allocator), selectable = false, height = 1, node = tui.text(id, tui.Style{fg = tui.RAMP_FAINT, attrs = {.Dim}})})
+		append(&rows, Row{id = id, path = strings.clone(id, allocator), selectable = false, height = 1, node = tui.text(id, tui.Style{fg = tui.RAMP_FAINT})})
 		return rows
 	}
 	fresh := make([dynamic]gitcore.File_Entry, allocator)
@@ -244,7 +244,7 @@ changes_rows_proc :: proc(data: rawptr, width: int, allocator: runtime.Allocator
 	changes_append_section(state, &rows, .Staged, "STAGED", state.status.staged[:], width, allocator)
 	if len(rows) == 0 {
 		id := strings.clone(" Working tree clean", allocator)
-		append(&rows, Row{id = id, path = strings.clone(id, allocator), selectable = false, height = 1, node = tui.text(id, tui.Style{fg = tui.RAMP_FAINT, attrs = {.Dim}})})
+		append(&rows, Row{id = id, path = strings.clone(id, allocator), selectable = false, height = 1, node = tui.text(id, tui.Style{fg = tui.RAMP_FAINT})})
 	}
 	spacer_id := changes_row_id("spacer", allocator = allocator)
 	append(&rows, Row{id = spacer_id, path = strings.clone(spacer_id, allocator), selectable = false, height = 1, node = tui.text("")})
