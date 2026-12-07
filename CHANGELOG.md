@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.11] - 2026-12-07
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Page text with less --mouse
+
 ## [0.1.10] - 2026-12-07
 
 ### <!-- 0 -->⛰️  Features
