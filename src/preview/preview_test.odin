@@ -194,4 +194,5 @@ test_the_reader_script_is_shell_a_shell_would_accept :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(script, "mpv --vo=kitty"))
 	testing.expect(t, strings.contains(script, "pdftoppm"))
 	testing.expect(t, strings.contains(script, "stop_child"))
+	testing.expect(t, strings.contains(script, "less -R -K -~ --mouse"))
 }

@@ -297,6 +297,7 @@ READER_HEAD :: `#!/bin/sh
 # Written by trek. One line in, one screen out; EOF ends it and the float closes.
 child_pid=""
 tmp_img=""
+tmp_out=""
 
 stop_child() {
   if [ -n "$child_pid" ]; then
@@ -308,9 +309,26 @@ stop_child() {
     rm -f -- "$tmp_img" 2>/dev/null
     tmp_img=""
   fi
+  if [ -n "$tmp_out" ]; then
+    rm -f -- "$tmp_out" 2>/dev/null
+    tmp_out=""
+  fi
 }
 
-trap 'stop_child; printf "\033[?1003l\033[?1000l\033[?25h\033_Ga=d,d=A\033\\"' EXIT INT TERM
+reset_term() {
+  printf '\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1049l\033[?25h\033_Ga=d,d=A\033\\'
+}
+
+trap 'stop_child; reset_term' EXIT INT TERM
+
+show_paged() {
+  if command -v less >/dev/null 2>&1; then
+    less -R -K -~ --mouse --wheel-lines=3 -Ps' ' -- "$1" </dev/tty &
+    child_pid=$!
+  else
+    head -n "$rows" -- "$1"
+  fi
+}
 
 emit_kitty_png() {
   base64 | tr -d '\n' | awk -v c="$1" -v r="$2" '{
@@ -371,9 +389,12 @@ while IFS= read -r target; do
   stop_child
   rows=$(tput lines 2>/dev/null || echo 40)
   cols=$(tput cols 2>/dev/null || echo 80)
-  printf '\033[?1003l\033[?1000l\033[?25h\033_Ga=d,d=A\033\\\033[H\033[2J'
+  reset_term
+  printf '\033[H\033[2J'
   if [ -d "$target" ]; then
-    { eza -la --icons --color=always -- "$target" 2>/dev/null || ls -la -- "$target"; } | head -n "$rows"
+    tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
+    { eza -la --icons --color=always -- "$target" 2>/dev/null || ls -la -- "$target"; } | head -n 2000 > "$tmp_out"
+    show_paged "$tmp_out"
   elif [ -f "$target" ]; then
     ext=$(printf '%s' "${target##*.}" | tr '[:upper:]' '[:lower:]')
     [ "$ext" = "$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')" ] && ext=""
@@ -413,9 +434,13 @@ while IFS= read -r target; do
           && [ -s "$tmp_img" ]; then
           show_image "$tmp_img" "$cols" "$rows"
         elif command -v pdftotext >/dev/null 2>&1; then
-          pdftotext -f 1 -l 3 -- "$target" - 2>/dev/null | head -n "$rows"
+          tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
+          pdftotext -f 1 -l 20 -- "$target" - 2>/dev/null | head -n 2000 > "$tmp_out"
+          show_paged "$tmp_out"
         elif command -v pdfinfo >/dev/null 2>&1; then
-          pdfinfo -- "$target" 2>/dev/null | head -n "$rows"
+          tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
+          pdfinfo -- "$target" 2>/dev/null | head -n 2000 > "$tmp_out"
+          show_paged "$tmp_out"
         else
           printf '%s\n\nPDF inline preview needs pdftoppm (poppler-utils) or mutool (mupdf).\n' "${target##*/}"
           ls -lh -- "$target"
@@ -436,20 +461,32 @@ while IFS= read -r target; do
           ls -lh -- "$target"
         fi ;;
       zip|jar|whl)
-        { unzip -l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n "$rows" ;;
+        tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
+        { unzip -l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n 2000 > "$tmp_out"
+        show_paged "$tmp_out" ;;
       tar|tgz|tbz2|txz|tzst|gz|bz2|xz|zst)
-        { tar -tvf -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n "$rows" ;;
+        tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
+        { tar -tvf -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n 2000 > "$tmp_out"
+        show_paged "$tmp_out" ;;
       7z)
-        { 7z l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n "$rows" ;;
+        tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
+        { 7z l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n 2000 > "$tmp_out"
+        show_paged "$tmp_out" ;;
       rar)
-        { unrar l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n "$rows" ;;
+        tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
+        { unrar l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n 2000 > "$tmp_out"
+        show_paged "$tmp_out" ;;
       json)
+        tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
         { jq -C . -- "$target" 2>/dev/null \
-          || bat --color=always --style=numbers --paging=never --line-range=":$rows" -- "$target" 2>/dev/null \
-          || head -c 100000 -- "$target"; } | head -n "$rows" ;;
+          || bat --color=always --style=numbers --paging=never --line-range=:2000 -- "$target" 2>/dev/null \
+          || head -c 200000 -- "$target"; } | head -n 2000 > "$tmp_out"
+        show_paged "$tmp_out" ;;
       *)
-        { bat --color=always --style=numbers --paging=never --line-range=":$rows" -- "$target" 2>/dev/null \
-          || head -c 100000 -- "$target"; } | head -n "$rows" ;;
+        tmp_out=$(mktemp /tmp/trek-out-XXXXXX)
+        { bat --color=always --style=numbers --paging=never --line-range=:2000 -- "$target" 2>/dev/null \
+          || head -c 200000 -- "$target"; } | head -n 2000 > "$tmp_out"
+        show_paged "$tmp_out" ;;
     esac
   fi
 done < "`
