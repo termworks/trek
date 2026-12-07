@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.10] - 2026-12-07
+
+### <!-- 0 -->⛰️  Features
+
+- Add mpv video, pdf, media previews
+
 ## [0.1.9] - 2026-12-07
 
 ### <!-- 1 -->🐛 Bug Fixes

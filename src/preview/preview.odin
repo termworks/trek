@@ -295,44 +295,158 @@ keep_focus :: proc(state: ^Preview) {
 // instant it opened, reported by the CLI as a clean exit 0.
 READER_HEAD :: `#!/bin/sh
 # Written by trek. One line in, one screen out; EOF ends it and the float closes.
-#
-# Output is cut to the rows the float has. Without that a long file scrolls the pane
-# while it is written and settles showing its END, which reads as the preview starting
-# somewhere in the middle of the file.
+child_pid=""
+tmp_img=""
+
+stop_child() {
+  if [ -n "$child_pid" ]; then
+    kill "$child_pid" 2>/dev/null
+    wait "$child_pid" 2>/dev/null
+    child_pid=""
+  fi
+  if [ -n "$tmp_img" ]; then
+    rm -f -- "$tmp_img" 2>/dev/null
+    tmp_img=""
+  fi
+}
+
+trap 'stop_child; printf "\033[?1003l\033[?1000l\033[?25h\033_Ga=d,d=A\033\\"' EXIT INT TERM
+
+emit_kitty_png() {
+  base64 | tr -d '\n' | awk -v c="$1" -v r="$2" '{
+    n = length($0); if (n == 0) exit 1;
+    for (i = 1; i <= n; i += 4096) {
+      chunk = substr($0, i, 4096);
+      m = (i + 4096 <= n) ? 1 : 0;
+      if (i == 1) printf "\033_Gf=100,a=T,c=%s,r=%s,C=1,q=2,m=%d;%s\033\\", c, r, m, chunk;
+      else printf "\033_Gm=%d;%s\033\\", m, chunk;
+    }
+  }'
+}
+
+fit_cells() {
+  fc_file="$1"; fc_cols="$2"; fc_rows="$3"
+  fit_c="$fc_cols"; fit_r="$fc_rows"
+  if command -v ffprobe >/dev/null 2>&1; then
+    dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x -- "$fc_file" 2>/dev/null | head -n 1)
+    iw=${dims%x*}; ih=${dims#*x}
+    case "$iw:$ih" in
+      ''|*[!0-9:]*) ;;
+      *)
+        if [ "$iw" -gt 0 ] 2>/dev/null && [ "$ih" -gt 0 ] 2>/dev/null; then
+          if [ $((iw * fc_rows * 2)) -gt $((ih * fc_cols)) ]; then
+            fit_c="$fc_cols"
+            fit_r=$(( (ih * fc_cols + iw) / (iw * 2) ))
+          else
+            fit_r="$fc_rows"
+            fit_c=$(( (iw * fc_rows * 2 + ih / 2) / ih ))
+          fi
+          [ "$fit_c" -lt 1 ] && fit_c=1
+          [ "$fit_r" -lt 1 ] && fit_r=1
+          [ "$fit_c" -gt "$fc_cols" ] && fit_c="$fc_cols"
+          [ "$fit_r" -gt "$fc_rows" ] && fit_r="$fc_rows"
+        fi ;;
+    esac
+  fi
+}
+
+show_image() {
+  img_file="$1"; img_cols="$2"; img_rows="$3"
+  if command -v chafa >/dev/null 2>&1; then
+    chafa -f kitty --size "${img_cols}x${img_rows}" -- "$img_file" 2>/dev/null && return 0
+  fi
+  fit_cells "$img_file" "$img_cols" "$img_rows"
+  case "$img_file" in
+    *.png|*.PNG)
+      emit_kitty_png "$fit_c" "$fit_r" < "$img_file" && return 0 ;;
+  esac
+  if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -v error -i "$img_file" -frames:v 1 -f image2pipe -vcodec png - 2>/dev/null | emit_kitty_png "$fit_c" "$fit_r" && return 0
+  fi
+  printf 'no preview for %s -- install chafa or ffmpeg\n' "${img_file##*/}"
+  ls -lh -- "$img_file"
+}
+
 while IFS= read -r target; do
+  stop_child
   rows=$(tput lines 2>/dev/null || echo 40)
   cols=$(tput cols 2>/dev/null || echo 80)
-  printf '\033[H\033[2J'
+  printf '\033[?1003l\033[?1000l\033[?25h\033_Ga=d,d=A\033\\\033[H\033[2J'
   if [ -d "$target" ]; then
     { eza -la --icons --color=always -- "$target" 2>/dev/null || ls -la -- "$target"; } | head -n "$rows"
   elif [ -f "$target" ]; then
-    case "$target" in
-      *.png|*.PNG|*.jpg|*.JPG|*.jpeg|*.JPEG|*.gif|*.GIF|*.bmp|*.BMP|*.webp|*.WEBP|*.tiff|*.TIFF|*.ico|*.ICO|*.avif|*.AVIF|*.ppm|*.pgm|*.xpm)
-        # Nothing here is piped through 'head'. An image is one enormous escape
-        # sequence with no newline in it, so a line cap does not trim the
-        # picture -- it cuts the sequence in half and the terminal prints the
-        # tail as base64. '--size' and 'c='/'r=' are what keep it in the float.
-        #
-        # '-f kitty' rather than letting chafa choose. Inside a pane TERM is
-        # xterm-256color and chafa decides from the environment, so left alone
-        # it picks half blocks -- a picture drawn out of text when the real
-        # thing was available. hexe carries kitty and downgrades it itself if
-        # the outer terminal cannot.
-        # When it is missing or broken, a PNG still previews: hexe carries PNG
-        # in the Kitty protocol itself, so the fallback is 'base64' and nothing
-        # else -- and hexe draws it as half blocks if the outer terminal cannot
-        # do graphics. Other formats need the converter.
-        if ! chafa -f kitty --size "${cols}x${rows}" -- "$target" 2>/dev/null; then
-          case "$target" in
-            *.png|*.PNG)
-              printf '\033_Gf=100,a=T,c=%s,r=%s,C=1;' "$cols" "$rows"
-              base64 -- "$target" | tr -d '\n'
-              printf '\033\\' ;;
-            *)
-              printf 'no preview for %s -- install chafa\n' "${target##*/}"
-              ls -la -- "$target" ;;
-          esac
+    ext=$(printf '%s' "${target##*.}" | tr '[:upper:]' '[:lower:]')
+    [ "$ext" = "$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')" ] && ext=""
+    case "$ext" in
+      png|jpg|jpeg|gif|bmp|webp|tiff|tif|ico|avif|ppm|pgm|xpm|svg|jxl|heic)
+        show_image "$target" "$cols" "$rows" ;;
+      mp4|mkv|webm|mov|avi|m4v|flv|wmv|ogv|mpeg|mpg|ts|3gp)
+        if command -v mpv >/dev/null 2>&1; then
+          mpv --vo=kitty --vo-kitty-alt-screen=no --vo-kitty-use-shm=no \
+            --vo-kitty-cols="$cols" --vo-kitty-rows="$rows" \
+            --no-config --really-quiet --no-input-terminal --no-osd-bar --osd-level=0 \
+            --loop-file=inf --mute=yes -- "$target" </dev/null 2>/dev/null &
+          child_pid=$!
+        elif command -v ffmpeg >/dev/null 2>&1; then
+          tmp_img=$(mktemp /tmp/trek-vid-XXXXXX.png)
+          if ffmpeg -v error -y -ss 1 -i "$target" -frames:v 1 "$tmp_img" 2>/dev/null \
+            || ffmpeg -v error -y -i "$target" -frames:v 1 "$tmp_img" 2>/dev/null; then
+            show_image "$tmp_img" "$cols" "$rows"
+          else
+            ls -lh -- "$target"
+          fi
+        else
+          ls -lh -- "$target"
         fi ;;
+      pdf)
+        tmp_img=$(mktemp /tmp/trek-pdf-XXXXXX.png)
+        if command -v pdftoppm >/dev/null 2>&1 \
+          && pdftoppm -png -f 1 -l 1 -singlefile -r 150 -- "$target" "${tmp_img%.png}" 2>/dev/null \
+          && [ -s "$tmp_img" ]; then
+          show_image "$tmp_img" "$cols" "$rows"
+        elif command -v mutool >/dev/null 2>&1 \
+          && mutool draw -q -F png -r 150 -o "$tmp_img" -- "$target" 1 2>/dev/null \
+          && [ -s "$tmp_img" ]; then
+          show_image "$tmp_img" "$cols" "$rows"
+        elif command -v gs >/dev/null 2>&1 \
+          && gs -q -dNOPAUSE -dBATCH -sDEVICE=png16m -r150 -dFirstPage=1 -dLastPage=1 -sOutputFile="$tmp_img" -- "$target" 2>/dev/null \
+          && [ -s "$tmp_img" ]; then
+          show_image "$tmp_img" "$cols" "$rows"
+        elif command -v pdftotext >/dev/null 2>&1; then
+          pdftotext -f 1 -l 3 -- "$target" - 2>/dev/null | head -n "$rows"
+        elif command -v pdfinfo >/dev/null 2>&1; then
+          pdfinfo -- "$target" 2>/dev/null | head -n "$rows"
+        else
+          printf '%s\n\nPDF inline preview needs pdftoppm (poppler-utils) or mutool (mupdf).\n' "${target##*/}"
+          ls -lh -- "$target"
+        fi ;;
+      mp3|flac|wav|ogg|opus|m4a|aac|wma|aiff)
+        if command -v ffmpeg >/dev/null 2>&1; then
+          tmp_img=$(mktemp /tmp/trek-art-XXXXXX.png)
+          art_rows=$((rows / 2))
+          [ "$art_rows" -lt 4 ] && art_rows=4
+          if ffmpeg -v error -y -i "$target" -an -vcodec png -frames:v 1 "$tmp_img" 2>/dev/null && [ -s "$tmp_img" ]; then
+            show_image "$tmp_img" "$cols" "$art_rows"
+            printf '\033[%d;1H' $((art_rows + 2))
+          fi
+        fi
+        if command -v ffprobe >/dev/null 2>&1; then
+          ffprobe -v error -show_entries format=format_long_name,duration,bit_rate:format_tags=title,artist,album,date -of default=noprint_wrappers=1 -- "$target" 2>/dev/null | head -n "$rows"
+        else
+          ls -lh -- "$target"
+        fi ;;
+      zip|jar|whl)
+        { unzip -l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n "$rows" ;;
+      tar|tgz|tbz2|txz|tzst|gz|bz2|xz|zst)
+        { tar -tvf -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n "$rows" ;;
+      7z)
+        { 7z l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n "$rows" ;;
+      rar)
+        { unrar l -- "$target" 2>/dev/null || ls -lh -- "$target"; } | head -n "$rows" ;;
+      json)
+        { jq -C . -- "$target" 2>/dev/null \
+          || bat --color=always --style=numbers --paging=never --line-range=":$rows" -- "$target" 2>/dev/null \
+          || head -c 100000 -- "$target"; } | head -n "$rows" ;;
       *)
         { bat --color=always --style=numbers --paging=never --line-range=":$rows" -- "$target" 2>/dev/null \
           || head -c 100000 -- "$target"; } | head -n "$rows" ;;

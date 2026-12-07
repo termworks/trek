@@ -191,4 +191,7 @@ test_the_reader_script_is_shell_a_shell_would_accept :: proc(t: ^testing.T) {
 	// Every group the reader opens is closed, and the fifo landed in the redirect.
 	testing.expect_value(t, strings.count(script, "{"), strings.count(script, "}"))
 	testing.expect(t, strings.contains(script, `done < "/run/user/1000/trek/preview-1.fifo"`))
+	testing.expect(t, strings.contains(script, "mpv --vo=kitty"))
+	testing.expect(t, strings.contains(script, "pdftoppm"))
+	testing.expect(t, strings.contains(script, "stop_child"))
 }
