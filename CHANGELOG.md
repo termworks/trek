@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.13] - 2026-12-09
+
+### <!-- 0 -->⛰️  Features
+
+- Emit boot, dialog, type, click fx
+
 ## [0.1.12] - 2026-12-09
 
 ### <!-- 0 -->⛰️  Features
