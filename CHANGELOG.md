@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.12] - 2026-12-09
+
+### <!-- 0 -->⛰️  Features
+
+- Add external decor painter and OSC sparks
+
 ## [0.1.11] - 2026-12-07
 
 ### <!-- 1 -->🐛 Bug Fixes
