@@ -391,6 +391,11 @@ tree_state :: proc(tab: ^Tab) -> (bool, string, []string, bool) {
 	return state.tree.show_hidden, state.tree.root, state.tree.expanded[:], true
 }
 
+tree_is_flat :: proc(tab: ^Tab) -> bool {
+	if tab == nil || tab.name != "tree" do return false
+	return (^Tree_Tab)(tab.data).tree.flat
+}
+
 tree_restore_expanded :: proc(tab: ^Tab, paths: []string) -> bool {
 	if tab == nil || tab.name != "tree" do return false
 	state := (^Tree_Tab)(tab.data)

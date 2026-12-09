@@ -461,3 +461,39 @@ changes_status_text :: proc(letter: rune) -> string {
 changes_visible_proc :: proc(data: rawptr) -> bool {
 	return (^Changes_Tab)(data).has_repo
 }
+
+Changes_Summary :: struct {
+	has_repo:  bool,
+	branch:    string,
+	staged:    int,
+	modified:  int,
+	untracked: int,
+	ahead:     int,
+	behind:    int,
+	clean:     bool,
+}
+
+changes_summary :: proc(tab: ^Tab) -> (Changes_Summary, bool) {
+	if tab == nil || tab.name != "changes" do return {}, false
+	state := (^Changes_Tab)(tab.data)
+	if !state.has_repo do return {}, true
+	untracked, modified := 0, 0
+	for entry in state.status.unstaged {
+		if entry.letter == 'U' {
+			untracked += 1
+		} else {
+			modified += 1
+		}
+	}
+	staged := len(state.status.staged)
+	return Changes_Summary{
+		has_repo  = true,
+		branch    = state.status.branch,
+		staged    = staged,
+		modified  = modified,
+		untracked = untracked,
+		ahead     = state.status.ahead,
+		behind    = state.status.behind,
+		clean     = staged == 0 && modified == 0 && untracked == 0,
+	}, true
+}

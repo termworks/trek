@@ -4,6 +4,7 @@ package.preload["trek"] = function()
     keys = {},
     menu = {},
     on = {},
+    decor = {},
     _handlers = {open = {}, root = {}},
     _tabs = {},
     _tab_order = {},

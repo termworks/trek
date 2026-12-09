@@ -3,6 +3,7 @@ package ui
 import "base:runtime"
 import "core:fmt"
 import "core:unicode/utf8"
+import decor "../decor"
 import model "../model"
 import tui "../tui"
 
@@ -172,8 +173,16 @@ overlay_rect :: proc(overlay: ^Overlay, width, height: int) -> tui.Rect {
 }
 
 // A rounded frame in the border ramp, with the title inset on the top edge.
-overlay_frame :: proc(overlay: ^Overlay, buffer: ^tui.Buffer, rect: tui.Rect) {
+overlay_frame :: proc(
+	overlay: ^Overlay,
+	buffer: ^tui.Buffer,
+	rect: tui.Rect,
+	decor_client: ^decor.Client = nil,
+	dctx: decor.Context = {},
+	now_ms: i64 = 0,
+) {
 	border := tui.Style{fg = tui.RAMP_BORDER}
+	if overlay.kind == .Confirm do border = tui.Style{fg = tui.ACCENT}
 	overlay_fill(buffer, rect, tui.Style{bg = tui.ACTIVITY_BG})
 	right := rect.x + rect.width - 1
 	bottom := rect.y + rect.height - 1
@@ -190,14 +199,28 @@ overlay_frame :: proc(overlay: ^Overlay, buffer: ^tui.Buffer, rect: tui.Rect) {
 	tui.buffer_set(buffer, rect.x, bottom, tui.Cell{rune = '╰', style = border})
 	tui.buffer_set(buffer, right, bottom, tui.Cell{rune = '╯', style = border})
 	if overlay.title == "" do return
+	if decor_client != nil && decor_client.config.dialog != "" {
+		slot_w := max(rect.width - OVERLAY_PAD * 2, 1)
+		base := tui.Style{fg = tui.ACCENT, bg = tui.ACTIVITY_BG, attrs = {.Bold}}
+		if runs, ok := decor.render_zone(decor_client, decor_client.config.dialog, slot_w, dctx, now_ms, base); ok && len(runs) > 0 {
+			decor.draw_runs(buffer, rect.x + OVERLAY_PAD, rect.y, slot_w, runs, tui.Style{bg = tui.ACTIVITY_BG})
+			return
+		}
+	}
 	title := fmt.aprintf(" %s ", overlay.title, allocator = context.temp_allocator)
 	tui.buffer_draw_text(buffer, rect.x + OVERLAY_PAD, rect.y, title, tui.Style{fg = tui.ACCENT, bg = tui.ACTIVITY_BG, attrs = {.Bold}}, rect.width - OVERLAY_PAD * 2)
 }
 
-overlay_render :: proc(overlay: ^Overlay, buffer: ^tui.Buffer) {
+overlay_render :: proc(
+	overlay: ^Overlay,
+	buffer: ^tui.Buffer,
+	decor_client: ^decor.Client = nil,
+	dctx: decor.Context = {},
+	now_ms: i64 = 0,
+) {
 	if overlay.kind == .None || buffer.width < 12 || buffer.height < 5 do return
 	rect := overlay_rect(overlay, buffer.width, buffer.height)
-	overlay_frame(overlay, buffer, rect)
+	overlay_frame(overlay, buffer, rect, decor_client, dctx, now_ms)
 	lines := overlay_body(overlay)
 	inner_x := rect.x + OVERLAY_PAD
 	inner_width := max(rect.width - OVERLAY_PAD * 2, 1)

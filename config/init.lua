@@ -22,6 +22,21 @@ trek.start_tab = "tree"
 -- come from somewhere. Only ever visible inside hexe, which is what draws the preview.
 trek.preview_shrink = 40
 
+-- Delegate chrome (header, footer, dialog title, empty banner) to any serve --stdio
+-- painter such as pixy. Unset fields fall back to trek's built-in chrome.
+-- trek.decor = {
+--   exec = "pixy serve --stdio",
+--   header = "trek.header",
+--   footer = "trek.footer",
+--   dialog = "trek.dialog",
+--   empty = "trek.empty",
+--   refresh_ms = 250,
+-- }
+--
+-- Emit OSC 1334 events (`topic = "trek"`) for external spark engines (auto when
+-- $HEXE_EVENTS or $TREK_SPARK is set).
+-- trek.sparks = true
+
 
 -- Keys are registered per tab, keyed by the chord, so binding the same one twice
 -- replaces rather than stacks.
