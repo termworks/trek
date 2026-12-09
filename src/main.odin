@@ -16,7 +16,7 @@ import live "./live"
 import preview "./preview"
 import ui "./ui"
 
-VERSION :: "0.1.12"
+VERSION :: "0.1.13"
 
 Options :: struct {
 	root:      string,
@@ -267,6 +267,7 @@ run_tui :: proc(root: string, options: Options) -> bool {
 	defer sparks.emitter_destroy(&spark_emitter)
 	defer sparks.emit_exit_now(&spark_emitter, terminal.active)
 	ui.shell_set_sparks(&shell, &spark_emitter)
+	sparks.emit_enter(&spark_emitter)
 	ui.shell_add_tab(&shell, tabs.tree_tab(root, preferences.hidden, options.explore))
 	// Report where the user finished. A child process cannot change its parent's
 	// working directory, so this file is the only way a shell can follow trek. It is

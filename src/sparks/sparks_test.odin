@@ -30,3 +30,25 @@ test_media_kind :: proc(t: ^testing.T) {
 	testing.expect_value(t, media_kind("/tmp/a.tar.gz", false), "archive")
 	testing.expect_value(t, media_kind("/tmp/main.odin", false), "code")
 }
+
+@(test)
+test_interactive_spark_events :: proc(t: ^testing.T) {
+	e: Emitter
+	emitter_init(&e, true)
+	defer emitter_destroy(&e)
+
+	emit_enter(&e)
+	emit_dialog(&e, true, "prompt", 10, 5, 34, 6)
+	emit_type(&e, 14, 7)
+	emit_click(&e, 8, 4)
+	emit_scroll(&e, "down", 9)
+	emit_commit_pick(&e, 6, "deadbee")
+
+	out := format_osc_batch(&e, context.temp_allocator)
+	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"enter\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"dialog\",\"open\":true,\"x\":10,\"y\":5,\"w\":34,\"h\":6,\"kind\":\"prompt\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"type\",\"x\":14,\"y\":7}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"click\",\"x\":8,\"y\":4}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"scroll\",\"y\":9,\"dir\":\"down\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"commit_pick\",\"x\":6,\"y\":6,\"text\":\"deadbee\"}\x1b\\"))
+}

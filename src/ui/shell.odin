@@ -40,6 +40,7 @@ Shell :: struct {
 	hover:           int,
 	hover_tab:       int,
 	content_width:   int,
+	last_width:      int,
 	last_height:     int,
 	hover_scrollbar: bool,
 	help_lines:      [dynamic]string,
@@ -120,6 +121,22 @@ shell_tab_slot_y :: proc(shell: ^Shell, tab_index: int) -> int {
 	h := shell.last_height if shell.last_height > 0 else 24
 	top, _ := shell_activity_bounds(shell, slot, h)
 	return top + ACTIVITY_SLOT / 2
+}
+
+shell_emit_dialog :: proc(shell: ^Shell, open: bool) {
+	if shell.sparks_emitter == nil || shell.overlay.kind == .None do return
+	kind := ""
+	switch shell.overlay.kind {
+	case .Menu: kind = "menu"
+	case .Prompt: kind = "prompt"
+	case .Confirm: kind = "confirm"
+	case .Help: kind = "help"
+	case .None: return
+	}
+	w := shell.last_width if shell.last_width > 0 else 80
+	h := shell.last_height if shell.last_height > 0 else 24
+	rect := overlay_rect(&shell.overlay, w, h)
+	sparks.emit_dialog(shell.sparks_emitter, open, kind, rect.x, rect.y, rect.width, rect.height)
 }
 
 shell_changes_tab :: proc(shell: ^Shell) -> ^tabpkg.Tab {
@@ -235,7 +252,10 @@ shell_open_menu :: proc(shell: ^Shell) {
 			delete(message)
 		}
 	}
-	if len(shell.menu_entries) > 0 do overlay_menu(&shell.overlay, "Actions", shell.menu_entries[:])
+	if len(shell.menu_entries) > 0 {
+		overlay_menu(&shell.overlay, "Actions", shell.menu_entries[:])
+		shell_emit_dialog(shell, true)
+	}
 }
 
 shell_apply_lua_pending :: proc(shell: ^Shell) {
@@ -399,9 +419,15 @@ shell_snap_selection :: proc(shell: ^Shell, viewport: int) {
 }
 
 shell_wheel :: proc(shell: ^Shell, delta, viewport: int) {
-	maximum := max(shell_total_height(shell) - viewport, 0)
+	old_scroll := shell.scroll
+	total := shell_total_height(shell)
+	maximum := max(total - viewport, 0)
 	shell.scroll = clamp(shell.scroll + delta, 0, maximum)
 	shell.snap = false
+	if shell.scroll != old_scroll && viewport > 0 && maximum > 0 {
+		thumb_y := HEADER_HEIGHT + shell.scroll * max(viewport - 1, 0) / maximum
+		sparks.emit_scroll(shell.sparks_emitter, delta < 0 ? "up" : "down", thumb_y)
+	}
 }
 
 shell_apply_result :: proc(shell: ^Shell, result: tabpkg.Tab_Result) {
@@ -511,6 +537,7 @@ shell_run_action :: proc(shell: ^Shell, action: model.Action, value := "") {
 shell_overlay_result :: proc(shell: ^Shell, result: Overlay_Result) {
 	if result.dismiss {
 		if shell.overlay.kind == .Confirm do sparks.emit_danger(shell.sparks_emitter, false)
+		shell_emit_dialog(shell, false)
 		overlay_close(&shell.overlay)
 		shell_clear_menu(shell)
 		return
@@ -528,6 +555,7 @@ shell_overlay_result :: proc(shell: ^Shell, result: Overlay_Result) {
 				delete(message)
 			}
 		}
+		shell_emit_dialog(shell, false)
 		overlay_close(&shell.overlay)
 		shell_clear_menu(shell)
 		shell_apply_lua_pending(shell)
@@ -544,16 +572,19 @@ shell_overlay_result :: proc(shell: ^Shell, result: Overlay_Result) {
 				}
 			}
 			overlay_prompt(&shell.overlay, title, action, initial)
+			shell_emit_dialog(shell, true)
 			return
 		}
 		if action == .Delete || action == .Discard_Changes {
 			overlay_confirm(&shell.overlay, "Delete permanently?", action)
 			if action == .Discard_Changes do shell.overlay.title = "Discard changes permanently?"
 			sparks.emit_danger(shell.sparks_emitter, true, action == .Discard_Changes ? "discard" : "delete")
+			shell_emit_dialog(shell, true)
 			return
 		}
 	}
 	if shell.overlay.kind == .Confirm do sparks.emit_danger(shell.sparks_emitter, false)
+	shell_emit_dialog(shell, false)
 	overlay_close(&shell.overlay)
 	shell_clear_menu(shell)
 	shell_run_action(shell, action, value)
@@ -561,7 +592,16 @@ shell_overlay_result :: proc(shell: ^Shell, result: Overlay_Result) {
 
 shell_key :: proc(shell: ^Shell, key: tui.Key, viewport: int) {
 	if shell.overlay.kind != .None {
-		shell_overlay_result(shell, overlay_key(&shell.overlay, key))
+		was_prompt := shell.overlay.kind == .Prompt
+		res := overlay_key(&shell.overlay, key)
+		shell_overlay_result(shell, res)
+		if was_prompt && shell.overlay.kind == .Prompt && (key.code == .Rune || key.code == .Backspace) {
+			w := shell.last_width if shell.last_width > 0 else 80
+			h := shell.last_height if shell.last_height > 0 else 24
+			if cx, cy, ok := shell_cursor_position(shell, w, h); ok {
+				sparks.emit_type(shell.sparks_emitter, cx, cy)
+			}
+		}
 		return
 	}
 	if key.code == .Up {
@@ -610,16 +650,26 @@ shell_key :: proc(shell: ^Shell, key: tui.Key, viewport: int) {
 		res := tabpkg.tab_select(tab, row)
 		if tab != nil && tab.name == "tree" && was_dir && res.rows_changed && res.root_path == "" {
 			sparks.emit_fold(shell.sparks_emitter, !was_expanded, false, y)
+		} else if tab != nil && tab.name == "graph" && row != nil && row.kind == .Graph_Commit {
+			sparks.emit_commit_pick(shell.sparks_emitter, y, row.path)
 		}
 		shell_apply_result(shell, res)
 		return
 	}
+	was_commit_box := row != nil && row.kind == .Commit_Box
 	res := tabpkg.tab_key(tab, key, row)
 	if tab != nil && tab.name == "tree" && was_dir && res.rows_changed && res.root_path == "" &&
 	   (key.code == .Right || key.code == .Left) {
 		sparks.emit_fold(shell.sparks_emitter, !was_expanded, false, y)
 	}
 	shell_apply_result(shell, res)
+	if was_commit_box && (key.code == .Rune || key.code == .Backspace) {
+		w := shell.last_width if shell.last_width > 0 else 80
+		h := shell.last_height if shell.last_height > 0 else 24
+		if cx, cy, ok := shell_cursor_position(shell, w, h); ok {
+			sparks.emit_type(shell.sparks_emitter, cx, cy)
+		}
+	}
 }
 
 shell_paste :: proc(shell: ^Shell, value: string) {
@@ -639,6 +689,9 @@ shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
 	if mouse.action == .Scroll_Down {
 		shell_wheel(shell, 3, viewport)
 		return
+	}
+	if mouse.action == .Press {
+		sparks.emit_click(shell.sparks_emitter, mouse.x, mouse.y)
 	}
 	// The activity column owns every event in its width, including hover: a tab lights
 	// up before the click lands.
@@ -876,6 +929,7 @@ shell_draw_header :: proc(shell: ^Shell, buffer: ^tui.Buffer, tab: ^tabpkg.Tab, 
 shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 	tui.buffer_clear(buffer)
 	tui.layout_clear(layout)
+	shell.last_width = buffer.width
 	shell.last_height = buffer.height
 	if buffer.width < ACTIVITY_WIDTH + CONTENT_GUTTER + 8 || buffer.height < HEADER_HEIGHT + 1 do return
 	selected_style := tui.Style{fg = tui.DEFAULT_COLOR, bg = tui.SELECTED_BG, attrs = {.Bold}}
@@ -1061,6 +1115,7 @@ shell_open_help :: proc(shell: ^Shell) {
 	clear(&shell.help_lines)
 	append(&shell.help_lines, ..shell_help_lines(shell))
 	overlay_help(&shell.overlay, shell.help_lines[:])
+	shell_emit_dialog(shell, true)
 }
 
 // Give every tab a second chance to say whether it belongs in the bar. Called when a

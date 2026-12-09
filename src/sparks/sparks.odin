@@ -256,6 +256,51 @@ emit_error :: proc(e: ^Emitter, msg: string) {
 	emit_raw(e, strings.to_string(b))
 }
 
+emit_enter :: proc(e: ^Emitter) {
+	if e == nil || !e.enabled do return
+	emit_raw(e, `{"action":"enter"}`)
+}
+
+emit_dialog :: proc(e: ^Emitter, open: bool, kind: string, x, y, w, h: int) {
+	if e == nil || !e.enabled do return
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"action":"dialog","open":%v,"x":%d,"y":%d,"w":%d,"h":%d,"kind":`, open, x, y, w, h)
+	write_json_str(&b, kind)
+	strings.write_byte(&b, '}')
+	emit_raw(e, strings.to_string(b))
+}
+
+emit_type :: proc(e: ^Emitter, x, y: int) {
+	if e == nil || !e.enabled do return
+	emit_raw(e, fmt.tprintf(`{{"action":"type","x":%d,"y":%d}}`, x, y))
+}
+
+emit_click :: proc(e: ^Emitter, x, y: int) {
+	if e == nil || !e.enabled do return
+	emit_raw(e, fmt.tprintf(`{{"action":"click","x":%d,"y":%d}}`, x, y))
+}
+
+emit_scroll :: proc(e: ^Emitter, dir: string, y: int) {
+	if e == nil || !e.enabled do return
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"action":"scroll","y":%d,"dir":`, y)
+	write_json_str(&b, dir)
+	strings.write_byte(&b, '}')
+	emit_raw(e, strings.to_string(b))
+}
+
+emit_commit_pick :: proc(e: ^Emitter, y: int, hash := "") {
+	if e == nil || !e.enabled do return
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"action":"commit_pick","x":6,"y":%d`, y)
+	if hash != "" {
+		strings.write_string(&b, `,"text":`)
+		write_json_str(&b, hash)
+	}
+	strings.write_byte(&b, '}')
+	emit_raw(e, strings.to_string(b))
+}
+
 format_osc_batch :: proc(e: ^Emitter, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	for body in e.queue {
