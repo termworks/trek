@@ -38,6 +38,34 @@ engine_read_settings :: proc(engine: ^Engine, trek_index: c.int) {
 	engine.settings.align = table_string(engine.state, trek_index, "align", engine.allocator)
 	engine.settings.border = table_bool(engine.state, trek_index, "border", true)
 	engine.settings.preview_shrink = table_int(engine.state, trek_index, "preview_shrink", 0)
+
+	clua.getfield(engine.state, trek_index, "sparks")
+	if clua.isboolean(engine.state, -1) {
+		engine.settings.sparks_set = true
+		engine.settings.sparks = bool(clua.toboolean(engine.state, -1))
+	} else {
+		engine.settings.sparks_set = false
+		engine.settings.sparks = false
+	}
+	clua.pop(engine.state, 1)
+
+	delete(engine.settings.decor.exec)
+	delete(engine.settings.decor.header)
+	delete(engine.settings.decor.footer)
+	delete(engine.settings.decor.dialog)
+	delete(engine.settings.decor.empty)
+	engine.settings.decor = {}
+	clua.getfield(engine.state, trek_index, "decor")
+	if clua.istable(engine.state, -1) {
+		decor_idx := clua.absindex(engine.state, -1)
+		engine.settings.decor.exec = table_string(engine.state, decor_idx, "exec", engine.allocator)
+		engine.settings.decor.header = table_string(engine.state, decor_idx, "header", engine.allocator)
+		engine.settings.decor.footer = table_string(engine.state, decor_idx, "footer", engine.allocator)
+		engine.settings.decor.dialog = table_string(engine.state, decor_idx, "dialog", engine.allocator)
+		engine.settings.decor.empty = table_string(engine.state, decor_idx, "empty", engine.allocator)
+		engine.settings.decor.refresh_ms = max(table_int(engine.state, decor_idx, "refresh_ms", 0), 0)
+	}
+	clua.pop(engine.state, 1)
 }
 
 // A size the config gave as a number is cells; as a string it may carry a `%`. Both

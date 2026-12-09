@@ -1,10 +1,14 @@
 package ui
 
 import "base:runtime"
+import "core:path/filepath"
 import "core:strings"
+import "core:time"
+import decor "../decor"
 import luaconfig "../lua"
 import model "../model"
 import settings "../settings"
+import sparks "../sparks"
 import tabpkg "../tabs"
 import tui "../tui"
 
@@ -23,31 +27,34 @@ FOOTER_HEIGHT :: 1
 // the bottom of a file tree is a row of chrome the reader stops seeing but keeps
 // paying for, so it collapses when the message is empty.
 shell_footer_height :: proc(shell: ^Shell) -> int {
+	if decor.client_has_footer(shell.decor_client) do return 1
 	return shell.footer == "" ? 0 : 1
 }
 
 Shell :: struct {
-	tabs:       [dynamic]tabpkg.Tab,
-	active:     int,
-	rows:       [dynamic]tabpkg.Row,
-	selected:   int,
-	scroll:     int,
-	hover:      int,
-	hover_tab:  int,
-	// Content width from the last render, so a reload can build rows that wrap.
-	content_width: int,
-	// Whether the pointer is over the scrollbar column.
+	tabs:            [dynamic]tabpkg.Tab,
+	active:          int,
+	rows:            [dynamic]tabpkg.Row,
+	selected:        int,
+	scroll:          int,
+	hover:           int,
+	hover_tab:       int,
+	content_width:   int,
+	last_height:     int,
 	hover_scrollbar: bool,
-	help_lines: [dynamic]string,
-	hover_help: bool,
-	snap:       bool,
-	footer:     string,
-	overlay:    Overlay,
-	config:     ^luaconfig.Engine,
-	menu_entries: [dynamic]model.Menu_Entry,
-	preferences: ^settings.Preferences,
-	allocator:  runtime.Allocator,
-	quit:       bool,
+	help_lines:      [dynamic]string,
+	hover_help:      bool,
+	snap:            bool,
+	footer:          string,
+	overlay:         Overlay,
+	config:          ^luaconfig.Engine,
+	decor_client:    ^decor.Client,
+	sparks_emitter:  ^sparks.Emitter,
+	preview_active:  bool,
+	menu_entries:    [dynamic]model.Menu_Entry,
+	preferences:     ^settings.Preferences,
+	allocator:       runtime.Allocator,
+	quit:            bool,
 }
 
 shell_init :: proc(shell: ^Shell, allocator := context.allocator) {
@@ -87,6 +94,94 @@ shell_set_config :: proc(shell: ^Shell, config: ^luaconfig.Engine) {
 
 shell_set_preferences :: proc(shell: ^Shell, preferences: ^settings.Preferences) {
 	shell.preferences = preferences
+}
+
+shell_set_decor :: proc(shell: ^Shell, client: ^decor.Client) {
+	shell.decor_client = client
+}
+
+shell_set_sparks :: proc(shell: ^Shell, emitter: ^sparks.Emitter) {
+	shell.sparks_emitter = emitter
+}
+
+shell_set_preview_active :: proc(shell: ^Shell, active: bool) {
+	shell.preview_active = active
+}
+
+shell_selected_screen_y :: proc(shell: ^Shell) -> int {
+	if shell.selected < 0 || shell.selected >= len(shell.rows) do return HEADER_HEIGHT
+	y := HEADER_HEIGHT + shell_row_top(shell, shell.selected) - shell.scroll
+	return max(y, HEADER_HEIGHT)
+}
+
+shell_tab_slot_y :: proc(shell: ^Shell, tab_index: int) -> int {
+	slot := shell_slot_of(shell, tab_index)
+	if slot < 0 do return 1
+	h := shell.last_height if shell.last_height > 0 else 24
+	top, _ := shell_activity_bounds(shell, slot, h)
+	return top + ACTIVITY_SLOT / 2
+}
+
+shell_changes_tab :: proc(shell: ^Shell) -> ^tabpkg.Tab {
+	for &tab in shell.tabs {
+		if tab.name == "changes" do return &tab
+	}
+	return nil
+}
+
+shell_decor_context :: proc(shell: ^Shell) -> decor.Context {
+	ctx: decor.Context
+	tab := shell_active_tab(shell)
+	if tab != nil {
+		ctx.tab = tab.name
+		heading := tabpkg.tab_heading(tab)
+		ctx.title = heading.title
+		ctx.detail = heading.detail
+		ctx.meta = heading.meta
+	}
+	if hidden, root, _, ok := tabpkg.tree_state(shell_tree_tab(shell)); ok {
+		ctx.hidden = hidden
+		ctx.root = root
+		ctx.cwd = root
+		ctx.flat = tabpkg.tree_is_flat(shell_tree_tab(shell))
+	}
+	if summary, ok := tabpkg.changes_summary(shell_changes_tab(shell)); ok && summary.has_repo {
+		ctx.has_repo = true
+		ctx.branch = summary.branch
+		ctx.staged = summary.staged
+		ctx.modified = summary.modified
+		ctx.untracked = summary.untracked
+		ctx.ahead = summary.ahead
+		ctx.behind = summary.behind
+		ctx.clean = summary.clean
+	}
+	if row := shell_selected_row(shell); row != nil {
+		ctx.selected_path = row.path
+		ctx.selected_is_dir = row.is_dir
+		if row.path != "" {
+			ctx.selected_name = filepath.base(row.path)
+			ctx.selected_kind = sparks.media_kind(row.path, row.is_dir)
+		}
+	}
+	ctx.row_count = len(shell.rows)
+	ctx.cursor = max(shell.selected + 1, 0)
+	ctx.footer = shell.footer
+	ctx.preview = shell.preview_active
+	switch shell.overlay.kind {
+	case .Menu: ctx.dialog_kind = "menu"
+	case .Prompt: ctx.dialog_kind = "prompt"
+	case .Confirm:
+		ctx.dialog_kind = "confirm"
+		ctx.danger = true
+	case .Help: ctx.dialog_kind = "help"
+	case .None:
+	}
+	ctx.dialog_title = shell.overlay.title
+	return ctx
+}
+
+shell_now_ms :: proc() -> i64 {
+	return time.time_to_unix_nano(time.now()) / 1_000_000
 }
 
 shell_tree_tab :: proc(shell: ^Shell) -> ^tabpkg.Tab {
@@ -215,7 +310,13 @@ shell_switch_tab :: proc(shell: ^Shell, index: int) {
 	if index < 0 || index >= len(shell.tabs) || index == shell.active do return
 	// A hidden tab is not reachable by any route, including a Lua request by name.
 	if !tabpkg.tab_visible(&shell.tabs[index]) do return
+	old_active := shell.active
+	old_name := ""
+	if old_active >= 0 && old_active < len(shell.tabs) do old_name = shell.tabs[old_active].name
+	from_y := shell_tab_slot_y(shell, old_active)
 	shell.active = index
+	to_y := shell_tab_slot_y(shell, index)
+	sparks.emit_tab(shell.sparks_emitter, old_name, shell.tabs[index].name, from_y, to_y)
 	shell.selected = -1
 	shell.scroll = 0
 	shell.hover = -1
@@ -275,10 +376,17 @@ shell_select_delta :: proc(shell: ^Shell, delta: int, viewport: int) {
 	step := 1
 	if delta < 0 do step = -1
 	for index >= 0 && index < len(shell.rows) && !shell.rows[index].selectable do index += step
-	if index < 0 || index >= len(shell.rows) do return
+	if index < 0 || index >= len(shell.rows) {
+		sparks.emit_boundary(shell.sparks_emitter, delta < 0 ? "top" : "bottom", shell_selected_screen_y(shell))
+		return
+	}
+	old_y := shell_selected_screen_y(shell)
 	shell.selected = index
 	shell.snap = true
 	shell_snap_selection(shell, viewport)
+	new_y := shell_selected_screen_y(shell)
+	row := &shell.rows[index]
+	sparks.emit_move(shell.sparks_emitter, old_y, new_y, row.is_dir, sparks.media_kind(row.path, row.is_dir))
 }
 
 shell_snap_selection :: proc(shell: ^Shell, viewport: int) {
@@ -299,6 +407,11 @@ shell_wheel :: proc(shell: ^Shell, delta, viewport: int) {
 shell_apply_result :: proc(shell: ^Shell, result: tabpkg.Tab_Result) {
 	// The tab handed ownership over; the footer keeps its own copy.
 	defer if result.owns_message do delete(result.message)
+	y := shell_selected_screen_y(shell)
+	prev_root := ""
+	if _, r, _, ok := tabpkg.tree_state(shell_tree_tab(shell)); ok {
+		prev_root = strings.clone(r, context.temp_allocator)
+	}
 	if result.message != "" do shell_set_footer(shell, result.message)
 	if shell.config != nil && result.open_path != "" {
 		message := luaconfig.engine_emit(shell.config, "open", result.open_path)
@@ -308,6 +421,9 @@ shell_apply_result :: proc(shell: ^Shell, result: tabpkg.Tab_Result) {
 		}
 	}
 	if result.root_path != "" {
+		dir := "in"
+		if prev_root != "" && len(result.root_path) < len(prev_root) do dir = "out"
+		sparks.emit_cd(shell.sparks_emitter, dir, y, result.root_path)
 		shell_change_root(shell, result.root_path)
 		if shell.config != nil {
 			message := luaconfig.engine_emit(shell.config, "root", result.root_path)
@@ -315,6 +431,37 @@ shell_apply_result :: proc(shell: ^Shell, result: tabpkg.Tab_Result) {
 				shell_set_footer(shell, message)
 				delete(message)
 			}
+		}
+	}
+	if result.message != "" {
+		switch result.message {
+		case "already at the top":
+			sparks.emit_boundary(shell.sparks_emitter, "root", 1)
+		case "all folders collapsed":
+			sparks.emit_fold(shell.sparks_emitter, false, true, y)
+		case "hidden files toggled":
+			hidden, _, _, _ := tabpkg.tree_state(shell_tree_tab(shell))
+			sparks.emit_toggle(shell.sparks_emitter, "hidden", hidden, 0)
+		case "explorer mode", "tree mode":
+			sparks.emit_toggle(shell.sparks_emitter, "flat", result.message == "explorer mode", 0)
+		case "tree refreshed", "refreshed":
+			tab := shell_active_tab(shell)
+			sparks.emit_refresh(shell.sparks_emitter, tab != nil ? tab.name : "")
+		case "path copied":
+			row := shell_selected_row(shell)
+			sparks.emit_yank(shell.sparks_emitter, y, row != nil ? row.path : "")
+		case "staged", "changes staged":
+			sparks.emit_stage(shell.sparks_emitter, true, y)
+		case "unstaged":
+			sparks.emit_stage(shell.sparks_emitter, false, y)
+		case "committed":
+			sparks.emit_commit(shell.sparks_emitter, true, y)
+		case "commit failed", "nothing staged", "commit message is empty":
+			sparks.emit_commit(shell.sparks_emitter, false, y)
+		case "invalid name", "could not create entry", "could not rename entry",
+		     "could not delete entry", "folder does not exist", "could not copy path",
+		     "staging failed", "git timed out", "git command failed":
+			sparks.emit_error(shell.sparks_emitter, result.message)
 		}
 	}
 	if result.switch_tab != "" do _ = shell_switch_named(shell, result.switch_tab)
@@ -345,13 +492,25 @@ shell_run_action :: proc(shell: ^Shell, action: model.Action, value := "") {
 	tab := shell_active_tab(shell)
 	row := shell_selected_row(shell)
 	if tab == nil || row == nil do return
+	y := shell_selected_screen_y(shell)
+	was_dir := row.is_dir
 	if action == .Change_Folder do shell_sync_preferences(shell)
 	result := tabpkg.tab_action(tab, row, action, value)
+	if result.rows_changed {
+		#partial switch action {
+		case .New_File: sparks.emit_create(shell.sparks_emitter, false, y, value)
+		case .New_Folder: sparks.emit_create(shell.sparks_emitter, true, y, value)
+		case .Rename: sparks.emit_rename(shell.sparks_emitter, y, value)
+		case .Delete: sparks.emit_delete(shell.sparks_emitter, false, y, was_dir ? "dir" : "file")
+		case .Discard_Changes: sparks.emit_delete(shell.sparks_emitter, true, y, "file")
+		}
+	}
 	shell_apply_result(shell, result)
 }
 
 shell_overlay_result :: proc(shell: ^Shell, result: Overlay_Result) {
 	if result.dismiss {
+		if shell.overlay.kind == .Confirm do sparks.emit_danger(shell.sparks_emitter, false)
 		overlay_close(&shell.overlay)
 		shell_clear_menu(shell)
 		return
@@ -390,9 +549,11 @@ shell_overlay_result :: proc(shell: ^Shell, result: Overlay_Result) {
 		if action == .Delete || action == .Discard_Changes {
 			overlay_confirm(&shell.overlay, "Delete permanently?", action)
 			if action == .Discard_Changes do shell.overlay.title = "Discard changes permanently?"
+			sparks.emit_danger(shell.sparks_emitter, true, action == .Discard_Changes ? "discard" : "delete")
 			return
 		}
 	}
+	if shell.overlay.kind == .Confirm do sparks.emit_danger(shell.sparks_emitter, false)
 	overlay_close(&shell.overlay)
 	shell_clear_menu(shell)
 	shell_run_action(shell, action, value)
@@ -442,11 +603,23 @@ shell_key :: proc(shell: ^Shell, key: tui.Key, viewport: int) {
 	}
 	tab := shell_active_tab(shell)
 	row := shell_selected_row(shell)
+	was_dir := row != nil && row.is_dir
+	was_expanded := row != nil && row.expanded
+	y := shell_selected_screen_y(shell)
 	if key.code == .Enter {
-		shell_apply_result(shell, tabpkg.tab_select(tab, row))
+		res := tabpkg.tab_select(tab, row)
+		if tab != nil && tab.name == "tree" && was_dir && res.rows_changed && res.root_path == "" {
+			sparks.emit_fold(shell.sparks_emitter, !was_expanded, false, y)
+		}
+		shell_apply_result(shell, res)
 		return
 	}
-	shell_apply_result(shell, tabpkg.tab_key(tab, key, row))
+	res := tabpkg.tab_key(tab, key, row)
+	if tab != nil && tab.name == "tree" && was_dir && res.rows_changed && res.root_path == "" &&
+	   (key.code == .Right || key.code == .Left) {
+		sparks.emit_fold(shell.sparks_emitter, !was_expanded, false, y)
+	}
+	shell_apply_result(shell, res)
 }
 
 shell_paste :: proc(shell: ^Shell, value: string) {
@@ -658,10 +831,17 @@ shell_draw_activity :: proc(shell: ^Shell, buffer: ^tui.Buffer) {
 	}
 }
 
-shell_draw_header :: proc(shell: ^Shell, buffer: ^tui.Buffer, tab: ^tabpkg.Tab) {
-	heading := tabpkg.tab_heading(tab)
+shell_draw_header :: proc(shell: ^Shell, buffer: ^tui.Buffer, tab: ^tabpkg.Tab, dctx: decor.Context, now_ms: i64) {
 	y := 0
 	x := ACTIVITY_WIDTH + CONTENT_GUTTER
+	if shell.decor_client != nil && shell.decor_client.config.header != "" {
+		w := max(buffer.width - x, 0)
+		if runs, ok := decor.render_zone(shell.decor_client, shell.decor_client.config.header, w, dctx, now_ms); ok && len(runs) > 0 {
+			decor.draw_runs(buffer, x, y, w, runs)
+			return
+		}
+	}
+	heading := tabpkg.tab_heading(tab)
 	if tab.name == "tree" {
 		label := heading.title
 		if heading.is_path {
@@ -696,13 +876,17 @@ shell_draw_header :: proc(shell: ^Shell, buffer: ^tui.Buffer, tab: ^tabpkg.Tab) 
 shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 	tui.buffer_clear(buffer)
 	tui.layout_clear(layout)
+	shell.last_height = buffer.height
 	if buffer.width < ACTIVITY_WIDTH + CONTENT_GUTTER + 8 || buffer.height < HEADER_HEIGHT + 1 do return
 	selected_style := tui.Style{fg = tui.DEFAULT_COLOR, bg = tui.SELECTED_BG, attrs = {.Bold}}
 	hover_style := tui.Style{fg = tui.DEFAULT_COLOR, bg = tui.HOVER_BG}
 	shell_draw_activity(shell, buffer)
 	tab := shell_active_tab(shell)
 	if tab == nil do return
-	shell_draw_header(shell, buffer, tab)
+	now_ms := shell_now_ms()
+	dctx: decor.Context
+	if decor.client_enabled(shell.decor_client) do dctx = shell_decor_context(shell)
+	shell_draw_header(shell, buffer, tab, dctx, now_ms)
 	content_x := ACTIVITY_WIDTH + CONTENT_GUTTER
 	content_width := buffer.width - ACTIVITY_WIDTH - CONTENT_GUTTER
 	// Rows are built for a width; if it changed, they must be rebuilt before they are
@@ -741,6 +925,11 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 		tui.render_node(buffer, layout, &row.node, tui.Rect{x = content_x, y = y, width = body_width, height = visible_height}, style)
 		line += height
 	}
+	if len(shell.rows) == 0 && shell.decor_client != nil && shell.decor_client.config.empty != "" {
+		if runs, ok := decor.render_zone(shell.decor_client, shell.decor_client.config.empty, body_width, dctx, now_ms); ok && len(runs) > 0 {
+			decor.draw_runs(buffer, content_x, body_top + viewport / 2, body_width, runs)
+		}
+	}
 	if total > viewport {
 		track_x := buffer.width - 1
 		thumb_height := max(viewport * viewport / total, 1)
@@ -764,11 +953,20 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 			tui.buffer_set(buffer, track_x, y, cell)
 		}
 	}
-	footer_style := tui.Style{attrs = {.Dim, .Italic}}
-	footer := tui.truncate_text(shell.footer, max(content_width - 1, 0))
-	defer delete(footer)
-	tui.buffer_draw_text(buffer, content_x, footer_y, footer, footer_style, max(content_width - 1, 0))
-	overlay_render(&shell.overlay, buffer)
+	footer_drawn := false
+	if decor.client_has_footer(shell.decor_client) {
+		if runs, ok := decor.render_zone(shell.decor_client, shell.decor_client.config.footer, content_width, dctx, now_ms); ok && len(runs) > 0 {
+			decor.draw_runs(buffer, content_x, footer_y, content_width, runs)
+			footer_drawn = true
+		}
+	}
+	if !footer_drawn && shell.footer != "" {
+		footer_style := tui.Style{attrs = {.Dim, .Italic}}
+		footer := tui.truncate_text(shell.footer, max(content_width - 1, 0))
+		defer delete(footer)
+		tui.buffer_draw_text(buffer, content_x, footer_y, footer, footer_style, max(content_width - 1, 0))
+	}
+	overlay_render(&shell.overlay, buffer, shell.decor_client, dctx, now_ms)
 }
 
 // The hover action glyphs drawn hard right of the header.

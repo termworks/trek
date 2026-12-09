@@ -15,14 +15,26 @@ NODES_SOURCE :: #load("../../lua/trek/nodes.lua")
 INIT_SOURCE :: #load("../../lua/trek/init.lua")
 DEFAULT_SOURCE :: #load("../../lua/trek/default.lua")
 
+Decor_Settings :: struct {
+	exec:       string,
+	header:     string,
+	footer:     string,
+	dialog:     string,
+	empty:      string,
+	refresh_ms: int,
+}
+
 Settings :: struct {
-	hidden:          bool,
-	start_tab:       string,
-	width:           tui.Extent,
-	height:          tui.Extent,
-	align:           string,
-	border:          bool,
-	preview_shrink:  int,
+	hidden:         bool,
+	start_tab:      string,
+	width:          tui.Extent,
+	height:         tui.Extent,
+	align:          string,
+	border:         bool,
+	preview_shrink: int,
+	decor:          Decor_Settings,
+	sparks_set:     bool,
+	sparks:         bool,
 }
 
 Tab_Def :: struct {
@@ -266,6 +278,11 @@ engine_destroy :: proc(engine: ^Engine) {
 	delete(engine.pending_suspend)
 	delete(engine.settings.start_tab)
 	delete(engine.settings.align)
+	delete(engine.settings.decor.exec)
+	delete(engine.settings.decor.header)
+	delete(engine.settings.decor.footer)
+	delete(engine.settings.decor.dialog)
+	delete(engine.settings.decor.empty)
 	delete(engine.root)
 	delete(engine.config_path)
 	delete(engine.state_path)

@@ -277,3 +277,30 @@ trek.tab("shared", {title = "from the config", rows = function(ctx) return {} en
 	testing.expect(t, strings.contains(engine.plugin_error, "no longer read"))
 	testing.expect(t, strings.contains(engine.plugin_error, legacy_dir))
 }
+
+@(test)
+test_decor_and_sparks_settings :: proc(t: ^testing.T) {
+	engine: Engine
+	testing.expect(t, engine_init(&engine, "/tmp"))
+	defer engine_destroy(&engine)
+	testing.expect(t, run_source(&engine, `local trek = require("trek")
+trek.sparks = true
+trek.decor = {
+  exec = "pixy serve --stdio",
+  header = "trek.header",
+  footer = "trek.footer",
+  dialog = "trek.dialog",
+  empty = "trek.empty",
+  refresh_ms = 250,
+}
+`, "decor_test"))
+	testing.expect(t, engine_read_api(&engine))
+	testing.expect(t, engine.settings.sparks_set)
+	testing.expect(t, engine.settings.sparks)
+	testing.expect_value(t, engine.settings.decor.exec, "pixy serve --stdio")
+	testing.expect_value(t, engine.settings.decor.header, "trek.header")
+	testing.expect_value(t, engine.settings.decor.footer, "trek.footer")
+	testing.expect_value(t, engine.settings.decor.dialog, "trek.dialog")
+	testing.expect_value(t, engine.settings.decor.empty, "trek.empty")
+	testing.expect_value(t, engine.settings.decor.refresh_ms, 250)
+}

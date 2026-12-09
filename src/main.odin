@@ -5,16 +5,18 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import decor "./decor"
 import luaconfig "./lua"
 import model "./model"
 import settings "./settings"
+import sparks "./sparks"
 import tabs "./tabs"
 import tui "./tui"
 import live "./live"
 import preview "./preview"
 import ui "./ui"
 
-VERSION :: "0.1.11"
+VERSION :: "0.1.12"
 
 Options :: struct {
 	root:      string,
@@ -183,8 +185,9 @@ usage :: proc() {
 	fmt.println("  p preview the selected row in a second float (inside hexe)")
 }
 
-run_suspended :: proc(config: ^luaconfig.Engine, terminal: ^tui.Terminal, buffer: ^tui.Buffer) -> bool {
+run_suspended :: proc(config: ^luaconfig.Engine, terminal: ^tui.Terminal, buffer: ^tui.Buffer, emitter: ^sparks.Emitter) -> bool {
 	if len(config.pending_suspend) == 0 do return true
+	sparks.emit_exit_now(emitter, terminal.active)
 	tui.terminal_restore(terminal)
 	process, start_error := os.process_start(os.Process_Desc{
 		working_dir = config.root,
@@ -246,6 +249,24 @@ run_tui :: proc(root: string, options: Options) -> bool {
 	ui.shell_set_config(&shell, &config)
 	ui.shell_set_preferences(&shell, &preferences)
 	defer ui.shell_save_preferences(&shell)
+
+	decor_client: decor.Client
+	decor.client_init(&decor_client, decor.Config{
+		exec       = config.settings.decor.exec,
+		header     = config.settings.decor.header,
+		footer     = config.settings.decor.footer,
+		dialog     = config.settings.decor.dialog,
+		empty      = config.settings.decor.empty,
+		refresh_ms = config.settings.decor.refresh_ms,
+	})
+	defer decor.client_destroy(&decor_client)
+	ui.shell_set_decor(&shell, &decor_client)
+
+	spark_emitter: sparks.Emitter
+	sparks.emitter_init(&spark_emitter, sparks.detect_enabled(config.settings.sparks_set, config.settings.sparks))
+	defer sparks.emitter_destroy(&spark_emitter)
+	defer sparks.emit_exit_now(&spark_emitter, terminal.active)
+	ui.shell_set_sparks(&shell, &spark_emitter)
 	ui.shell_add_tab(&shell, tabs.tree_tab(root, preferences.hidden, options.explore))
 	// Report where the user finished. A child process cannot change its parent's
 	// working directory, so this file is the only way a shell can follow trek. It is
@@ -318,7 +339,14 @@ run_tui :: proc(root: string, options: Options) -> bool {
 		live_state := live_snapshot(&shell)
 		// The same snapshot the socket answers from, so the preview follows exactly
 		// what a peer would be told is selected.
+		prev_shown := strings.clone(viewer.shown, context.temp_allocator)
 		preview.follow(&viewer, live_state.selection)
+		ui.shell_set_preview_active(&shell, viewer.active)
+		if viewer.active && viewer.shown != "" && viewer.shown != prev_shown {
+			sel_row := ui.shell_selected_row(&shell)
+			sel_is_dir := sel_row != nil && sel_row.is_dir
+			sparks.emit_preview_follow(&spark_emitter, ui.shell_selected_screen_y(&shell), sparks.media_kind(viewer.shown, sel_is_dir))
+		}
 		// Scrolling the preview moves hexe's focus there; without this the arrow keys
 		// would be scrolling a file instead of choosing one.
 		preview.keep_focus(&viewer)
@@ -352,6 +380,7 @@ run_tui :: proc(root: string, options: Options) -> bool {
 		if !tui.buffer_flush(&buffer) do return false
 		cursor_x, cursor_y, cursor_visible := ui.shell_cursor_position(&shell, content.width, content.height)
 		tui.terminal_cursor(cursor_visible, cursor_x + inner.x, cursor_y + inner.y)
+		sparks.flush(&spark_emitter, terminal.active)
 		count, input_state := tui.terminal_read(input[:])
 		switch input_state {
 		case .Timeout: continue
@@ -377,7 +406,15 @@ run_tui :: proc(root: string, options: Options) -> bool {
 				// whichever list produced it. A config that binds `p` still wins, so
 				// this is asked after Lua and before the shell.
 				if !handled && event.key.code == .Rune && event.key.rune == 'p' {
-					ui.shell_set_footer(&shell, preview.toggle(&viewer))
+					was_active := viewer.active
+					msg := preview.toggle(&viewer)
+					ui.shell_set_footer(&shell, msg)
+					ui.shell_set_preview_active(&shell, viewer.active)
+					if viewer.active != was_active {
+						sparks.emit_toggle(&spark_emitter, "preview", viewer.active, ui.shell_selected_screen_y(&shell), sparks.media_kind(row_path, is_dir))
+					} else if msg != "" {
+						sparks.emit_error(&spark_emitter, msg)
+					}
 					handled = true
 				}
 				if handled {
@@ -389,7 +426,11 @@ run_tui :: proc(root: string, options: Options) -> bool {
 					ui.shell_key(&shell, event.key, ui.shell_viewport_height(&shell, content.height))
 				}
 				ui.shell_apply_lua_pending(&shell)
-				if !run_suspended(&config, &terminal, &buffer) do return false
+				if len(config.pending_suspend) > 0 {
+					sparks.emit_open(&spark_emitter, ui.shell_selected_screen_y(&shell), sparks.media_kind(row_path, is_dir))
+					sparks.flush(&spark_emitter, terminal.active)
+				}
+				if !run_suspended(&config, &terminal, &buffer, &spark_emitter) do return false
 			case .Mouse:
 				// The shell thinks in viewport coordinates, so shift the click in before
 				// dispatching and drop anything outside the box entirely.
