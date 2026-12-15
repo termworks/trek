@@ -29,7 +29,10 @@ local MAX_FRAME = 4 * 1024 * 1024
 local function host_uid()
   for _, name in ipairs(FAMILY) do
     local h = _G[name]
-    if h and h.uid ~= nil then return tostring(h.uid) end
+    if type(h) == "table" and h.uid ~= nil then
+      local u = type(h.uid) == "function" and h.uid() or h.uid
+      if u ~= nil then return tostring(u) end
+    end
   end
   return os.getenv("UID") or "0"
 end
@@ -250,7 +253,9 @@ local function read_frame(self)
   if len > MAX_FRAME then return nil, "reply frame exceeds 4 MiB" end
   local body, cut = exactly(self.handle, len)
   if not body then return nil, cut end
-  return decode(body)
+  local ok_dec, parsed = pcall(decode, body)
+  if not ok_dec or type(parsed) ~= "table" then return nil, tostring(parsed) end
+  return parsed
 end
 
 --- The reentrancy rule, and it lives here rather than on the wire.
