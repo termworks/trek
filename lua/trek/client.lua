@@ -23,17 +23,26 @@
 
 local transport = ...
 
--- Where the socket primitive comes from when the caller did not say. Inside oslo the whole library
--- is already there; elsewhere a host that named its own `__stream` is honoured too.
+local FAMILY = { "trek", "oslo", "hexe", "term", "magi", "knot" }
+local MAX_FRAME = 4 * 1024 * 1024
+
+local function host_uid()
+  for _, name in ipairs(FAMILY) do
+    local h = _G[name]
+    if h and h.uid ~= nil then return tostring(h.uid) end
+  end
+  return os.getenv("UID") or "0"
+end
+
 if not transport then
-  transport = (_G.oslo and _G.oslo.stream) or _G.__stream
+  for _, name in ipairs(FAMILY) do
+    local h = _G[name]
+    if h and h.stream then transport = h.stream; break end
+  end
+  transport = transport or _G.__stream
 end
 
 local M = { _NAME = "trek", _VERSION = 1 }
-
--- Every global this family answers to. The file is copied between siblings, so a lookup that knew
--- only its own name would fail on exactly the hosts it is meant to run in.
-local FAMILY = { "trek", "oslo", "hexe" }
 
 -- ---------------------------------------------------------------- JSON, in Lua
 
@@ -65,7 +74,7 @@ end
 
 function encode(v, depth)
   depth = (depth or 0) + 1
-  if depth > 24 then error("oslo: value nested too deeply to send", 0) end
+  if depth > 24 then error("trek: value nested too deeply to send", 0) end
 
   local kind = type(v)
   if v == nil then return "null" end
@@ -73,11 +82,11 @@ function encode(v, depth)
   if kind == "string" then return quote(v) end
   if kind == "number" then
     if v ~= v or v == math.huge or v == -math.huge then
-      error("oslo: " .. tostring(v) .. " cannot be sent", 0)
+      error("trek: " .. tostring(v) .. " cannot be sent", 0)
     end
     return (math.type and math.type(v) == "integer") and string.format("%d", v) or tostring(v)
   end
-  if kind ~= "table" then error("oslo: cannot send a " .. kind, 0) end
+  if kind ~= "table" then error("trek: cannot send a " .. kind, 0) end
 
   local out = {}
   if is_list(v) then
@@ -93,7 +102,7 @@ end
 local function decode(s)
   local at = 1
 
-  local function fail(why) error("oslo: bad reply at " .. at .. ": " .. why, 0) end
+  local function fail(why) error("trek: bad reply at " .. at .. ": " .. why, 0) end
   local function skip() at = s:find("[^ \t\r\n]", at) or #s + 1 end
 
   local function literal(word, value)
@@ -237,7 +246,9 @@ Session.__index = Session
 local function read_frame(self)
   local head, gone = exactly(self.handle, 4)
   if not head then return nil, gone end
-  local body, cut = exactly(self.handle, be32(head))
+  local len = be32(head)
+  if len > MAX_FRAME then return nil, "reply frame exceeds 4 MiB" end
+  local body, cut = exactly(self.handle, len)
   if not body then return nil, cut end
   return decode(body)
 end
@@ -364,8 +375,8 @@ local function find(where)
 
   local runtime = os.getenv("XDG_RUNTIME_DIR")
   local dir = (runtime and runtime ~= "")
-    and (runtime .. "/onix/trek")
-    or ("/tmp/onix-" .. (os.getenv("UID") or "0") .. "/trek")
+    and (runtime .. "/trek")
+    or ("/tmp/trek-" .. host_uid())
   if named then return { { path = dir .. "/" .. named .. ".sock" } } end
 
   -- No id and no env var: the newest socket in the directory. Plain Lua cannot list one, so this
@@ -418,14 +429,19 @@ function M.connect(where)
     return nil, "no trek socket found — is one serving? start trek with --serve"
   end
 
+  local self_sock = _G.trek and _G.trek.__self_socket
   local timeout = type(where) == "table" and where.timeout_ms or nil
   local last
   for _, candidate in ipairs(candidates) do
-    local handle, why = transport.connect(candidate.path, timeout)
-    if handle then
-      return attach(setmetatable({ handle = handle, path = candidate.path, queued = {}, handlers = {} }, Session))
+    if self_sock and candidate.path == self_sock then
+      last = "refusing to connect to own socket"
+    else
+      local handle, why = transport.connect(candidate.path, timeout)
+      if handle then
+        return attach(setmetatable({ handle = handle, path = candidate.path, queued = {}, handlers = {} }, Session))
+      end
+      last = why
     end
-    last = why
   end
   return nil, last or "nothing was listening"
 end
@@ -464,7 +480,7 @@ end
 local function tool_dir(tool)
   local runtime = os.getenv("XDG_RUNTIME_DIR")
   if runtime and runtime ~= "" then return runtime .. "/" .. tool end
-  return "/tmp/" .. tool .. "-" .. (os.getenv("UID") or "0")
+  return "/tmp/" .. tool .. "-" .. host_uid()
 end
 
 local function descriptor(tool)

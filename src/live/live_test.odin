@@ -211,3 +211,12 @@ nothing_is_sent_without_a_shell_to_send_it_to :: proc(t: ^testing.T) {
 	testing.expect(t, !oslo_cd("/tmp"), "no socket named, nothing written")
 	if had do os.set_env("OSLO_SOCK", previous)
 }
+
+@(test)
+test_socket_path_uses_tool_dir :: proc(t: ^testing.T) {
+	path := socket_path(context.allocator)
+	defer delete(path)
+	testing.expect(t, strings.contains(path, "/trek/"))
+	testing.expect(t, !strings.contains(path, "/onix/"))
+	testing.expect(t, strings.has_suffix(path, ".sock"))
+}

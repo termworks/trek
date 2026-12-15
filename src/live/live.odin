@@ -19,11 +19,12 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
+import "core:time"
 
-// A control socket serves occasional questions, not traffic. Every bound has a number.
-MAX_CONNECTIONS :: 4
+MAX_CONNECTIONS :: 8
 MAX_REQUEST :: 64 * 1024
-MAX_RESPONSE :: 1024 * 1024
+MAX_RESPONSE :: 4 * 1024 * 1024
+IDLE_TIMEOUT :: 30 * time.Second
 FRAME_HEADER :: 4
 
 // What the host tells the server about itself each poll. Passed in rather than reached for,
@@ -37,16 +38,13 @@ Snapshot :: struct {
 }
 
 Connection :: struct {
-	fd:       posix.FD,
-	pending:  [dynamic]byte,
-	// Buffered because the fd is non-blocking: a direct send can write half a frame and
-	// corrupt every frame after it, and blocking until it drains would suspend the ui.
-	outgoing: [dynamic]byte,
-	// The events this peer asked for, by the opaque id it was handed. Functions cannot
-	// cross a socket, so a subscription is a number the peer stores and trek pushes to.
-	subs:     map[int]string,
-	next_sub: int,
-	open:     bool,
+	fd:          posix.FD,
+	pending:     [dynamic]byte,
+	outgoing:    [dynamic]byte,
+	subs:        map[int]string,
+	next_sub:    int,
+	last_active: time.Tick,
+	open:        bool,
 }
 
 Server :: struct {
@@ -57,17 +55,15 @@ Server :: struct {
 	listening:   bool,
 }
 
-// $XDG_RUNTIME_DIR/onix/trek/<pid>.sock -- the family directory oslo already uses, so a
-// sibling looks in one place for every tool rather than learning a path per tool.
+// $XDG_RUNTIME_DIR/trek/<pid>.sock, or /tmp/trek-<uid>/<pid>.sock when unset.
 socket_path :: proc(allocator := context.allocator) -> string {
 	runtime_dir := os.get_env("XDG_RUNTIME_DIR", context.temp_allocator)
-	base := runtime_dir
-	if base == "" {
-		base = fmt.tprintf("/tmp/onix-%d", posix.getuid())
+	dir: string
+	if runtime_dir == "" {
+		dir = fmt.tprintf("/tmp/trek-%d", posix.getuid())
 	} else {
-		base = fmt.tprintf("%s/onix", runtime_dir)
+		dir, _ = filepath.join([]string{runtime_dir, "trek"}, context.temp_allocator)
 	}
-	dir, _ := filepath.join([]string{base, "trek"}, context.temp_allocator)
 	name := fmt.tprintf("%d.sock", posix.getpid())
 	path, _ := filepath.join([]string{dir, name}, allocator)
 	return path
@@ -138,6 +134,7 @@ serve :: proc(server: ^Server, allocator := context.allocator) -> (string, bool)
 		delete(path, allocator)
 		return "", false
 	}
+	_ = os.chmod(path, os.Permissions{.Read_User, .Write_User})
 	if posix.listen(fd, MAX_CONNECTIONS) != .OK {
 		posix.close(fd)
 		os.remove(path)
@@ -159,9 +156,7 @@ stop :: proc(server: ^Server) {
 	if !server.listening do return
 	for &connection in server.connections {
 		if connection.open {
-			posix.close(connection.fd)
-			delete(connection.pending)
-			connection.open = false
+			close_connection(&connection)
 		}
 	}
 	posix.close(server.fd)
@@ -223,6 +218,7 @@ poll :: proc(server: ^Server, snapshot: Snapshot) {
 			connection.pending = make([dynamic]byte, server.allocator)
 			connection.outgoing = make([dynamic]byte, server.allocator)
 			connection.subs = make(map[int]string, server.allocator)
+			connection.last_active = time.tick_now()
 			connection.open = true
 			placed = true
 			break
@@ -231,16 +227,24 @@ poll :: proc(server: ^Server, snapshot: Snapshot) {
 		// without ever asking cannot lock the others out indefinitely.
 		if !placed do posix.close(fd)
 	}
+	now := time.tick_now()
 	for &connection in server.connections {
 		if !connection.open do continue
 		if !read_available(&connection) {
 			close_connection(&connection)
 			continue
 		}
-		// A connection serves more than one request: a client that holds one open is the
-		// obvious way to write one, and closing after each reply kills it on its second call.
-		for serve_one(&connection, snapshot) {}
-		if !flush_outgoing(&connection) do close_connection(&connection)
+		for serve_one(&connection, snapshot) {
+			connection.last_active = now
+		}
+		if !connection.open do continue
+		if !flush_outgoing(&connection) {
+			close_connection(&connection)
+			continue
+		}
+		if len(connection.subs) == 0 && len(connection.outgoing) == 0 && time.tick_diff(connection.last_active, now) > IDLE_TIMEOUT {
+			close_connection(&connection)
+		}
 	}
 }
 
@@ -252,6 +256,7 @@ read_available :: proc(connection: ^Connection) -> bool {
 		if count < 0 do return true
 		if len(connection.pending) + int(count) > MAX_REQUEST + FRAME_HEADER do return false
 		append(&connection.pending, ..scratch[:count])
+		connection.last_active = time.tick_now()
 	}
 }
 
