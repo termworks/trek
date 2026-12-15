@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.15] - 2026-12-15
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Unify socket dir and harden rpc
+
 ## [0.1.14] - 2026-12-10
 
 ### <!-- 7 -->⚙️ Miscellaneous Tasks

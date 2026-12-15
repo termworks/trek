@@ -418,10 +418,9 @@ trek --serve            # bind a control socket; without this there is none
 trek --lua-api          # print the client library
 ```
 
-The socket lands at `$XDG_RUNTIME_DIR/onix/trek/<pid>.sock`, the same family directory oslo
-uses, so a sibling looks in one place for every tool. The directory is `0700` and a connecting
-uid that is not the owner's is refused, using the credentials the kernel reports rather than
-anything the peer said.
+The socket lands at `$XDG_RUNTIME_DIR/trek/<pid>.sock` (or `/tmp/trek-<uid>/<pid>.sock` when
+unset). The directory is `0700`, the socket is `0600`, and a connecting uid that is not the
+owner's is refused using `SO_PEERCRED`.
 
 ### The surface
 
