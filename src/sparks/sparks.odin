@@ -21,6 +21,26 @@ env_truthy :: proc(value: string) -> bool {
 	return lower != "0" && lower != "false" && lower != "off" && lower != "no"
 }
 
+term_ext_osc_has :: proc(spec: string, code: string) -> bool {
+	rest := spec
+	for len(rest) > 0 {
+		entry := rest
+		if comma := strings.index_byte(rest, ','); comma >= 0 {
+			entry = rest[:comma]
+			rest = rest[comma + 1:]
+		} else {
+			rest = ""
+		}
+		entry = strings.trim_space(entry)
+		if colon := strings.index_byte(entry, ':'); colon > 0 {
+			k := strings.trim_space(entry[:colon])
+			v := strings.trim_space(entry[colon + 1:])
+			if k == code && len(v) > 0 do return true
+		}
+	}
+	return false
+}
+
 detect_enabled :: proc(override_set: bool, override_val: bool) -> bool {
 	if override_set do return override_val
 	if v, ok := os.lookup_env("TREK_SPARK", context.temp_allocator); ok {
@@ -28,6 +48,9 @@ detect_enabled :: proc(override_set: bool, override_val: bool) -> bool {
 	}
 	if v, ok := os.lookup_env("HEXE_EVENTS", context.temp_allocator); ok {
 		return strings.trim_space(v) != ""
+	}
+	if v, ok := os.lookup_env("TERM_EXT_OSC", context.temp_allocator); ok {
+		return term_ext_osc_has(v, "44401")
 	}
 	return false
 }
@@ -304,14 +327,14 @@ emit_commit_pick :: proc(e: ^Emitter, y: int, hash := "") {
 format_osc_batch :: proc(e: ^Emitter, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	for body in e.queue {
-		strings.write_string(&b, "\x1b]1334;event;trek;")
+		strings.write_string(&b, "\x1b]44401;event;trek;")
 		strings.write_string(&b, body)
 		strings.write_string(&b, "\x1b\\")
 	}
 	return strings.to_string(b)
 }
 
-// Write all queued OSC 1334 events once per frame after buffer_flush.
+// Write all queued OSC 44401 events once per frame after buffer_flush.
 flush :: proc(e: ^Emitter, active_tty: bool) {
 	if e == nil || len(e.queue) == 0 do return
 	defer emitter_clear(e)
@@ -324,5 +347,5 @@ flush :: proc(e: ^Emitter, active_tty: bool) {
 
 emit_exit_now :: proc(e: ^Emitter, active_tty: bool) {
 	if e == nil || !e.enabled || !active_tty do return
-	_, _ = os.write_string(os.stdout, "\x1b]1334;event;trek;{\"action\":\"exit\"}\x1b\\")
+	_, _ = os.write_string(os.stdout, "\x1b]44401;event;trek;{\"action\":\"exit\"}\x1b\\")
 }
