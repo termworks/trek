@@ -14,10 +14,17 @@ test_osc_batch_formatting :: proc(t: ^testing.T) {
 	emit_danger(&e, true, "delete")
 
 	out := format_osc_batch(&e, context.temp_allocator)
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"move\",\"x\":4,\"y\":3,\"from_y\":2,\"is_dir\":true,\"kind\":\"dir\"}\x1b\\"))
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"cd\",\"x\":5,\"y\":3,\"dir\":\"in\",\"text\":\"/tmp/a\\\"b c\"}\x1b\\"))
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"danger\",\"active\":true,\"kind\":\"delete\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"move\",\"x\":4,\"y\":3,\"from_y\":2,\"is_dir\":true,\"kind\":\"dir\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"cd\",\"x\":5,\"y\":3,\"dir\":\"in\",\"text\":\"/tmp/a\\\"b c\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"danger\",\"active\":true,\"kind\":\"delete\"}\x1b\\"))
 	testing.expect(t, !strings.contains(out, "\n"))
+}
+
+@(test)
+test_term_ext_osc_detection :: proc(t: ^testing.T) {
+	testing.expect(t, term_ext_osc_has("44000:1,44401:1,44500:1", "44401"))
+	testing.expect(t, !term_ext_osc_has("44000:1,144401:1,44400:1", "44401"))
+	testing.expect(t, !term_ext_osc_has("44401:", "44401"))
 }
 
 @(test)
@@ -45,10 +52,10 @@ test_interactive_spark_events :: proc(t: ^testing.T) {
 	emit_commit_pick(&e, 6, "deadbee")
 
 	out := format_osc_batch(&e, context.temp_allocator)
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"enter\"}\x1b\\"))
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"dialog\",\"open\":true,\"x\":10,\"y\":5,\"w\":34,\"h\":6,\"kind\":\"prompt\"}\x1b\\"))
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"type\",\"x\":14,\"y\":7}\x1b\\"))
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"click\",\"x\":8,\"y\":4}\x1b\\"))
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"scroll\",\"y\":9,\"dir\":\"down\"}\x1b\\"))
-	testing.expect(t, strings.contains(out, "\x1b]1334;event;trek;{\"action\":\"commit_pick\",\"x\":6,\"y\":6,\"text\":\"deadbee\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"enter\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"dialog\",\"open\":true,\"x\":10,\"y\":5,\"w\":34,\"h\":6,\"kind\":\"prompt\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"type\",\"x\":14,\"y\":7}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"click\",\"x\":8,\"y\":4}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"scroll\",\"y\":9,\"dir\":\"down\"}\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]44401;event;trek;{\"action\":\"commit_pick\",\"x\":6,\"y\":6,\"text\":\"deadbee\"}\x1b\\"))
 }

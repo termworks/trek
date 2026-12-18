@@ -33,8 +33,8 @@ trek.preview_shrink = 40
 --   refresh_ms = 250,
 -- }
 --
--- Emit OSC 1334 events (`topic = "trek"`) for external spark engines (auto when
--- $HEXE_EVENTS or $TREK_SPARK is set).
+-- Emit OSC 44401 events (`topic = "trek"`) for external spark engines (auto when
+-- $HEXE_EVENTS, $TERM_EXT_OSC (`44401:1`), or $TREK_SPARK is set).
 -- trek.sparks = true
 
 

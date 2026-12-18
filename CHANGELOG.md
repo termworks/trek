@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.17] - 2026-12-18
+
+### <!-- 0 -->⛰️  Features
+
+- Migrate spark OSC to 44402
+
 ## [0.1.16] - 2026-12-15
 
 ### <!-- 1 -->🐛 Bug Fixes
