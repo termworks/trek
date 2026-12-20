@@ -54,6 +54,7 @@ engine_read_settings :: proc(engine: ^Engine, trek_index: c.int) {
 	delete(engine.settings.decor.footer)
 	delete(engine.settings.decor.dialog)
 	delete(engine.settings.decor.empty)
+	delete(engine.settings.decor.sidebar)
 	engine.settings.decor = {}
 	clua.getfield(engine.state, trek_index, "decor")
 	if clua.istable(engine.state, -1) {
@@ -63,6 +64,7 @@ engine_read_settings :: proc(engine: ^Engine, trek_index: c.int) {
 		engine.settings.decor.footer = table_string(engine.state, decor_idx, "footer", engine.allocator)
 		engine.settings.decor.dialog = table_string(engine.state, decor_idx, "dialog", engine.allocator)
 		engine.settings.decor.empty = table_string(engine.state, decor_idx, "empty", engine.allocator)
+		engine.settings.decor.sidebar = table_string(engine.state, decor_idx, "sidebar", engine.allocator)
 		engine.settings.decor.refresh_ms = max(table_int(engine.state, decor_idx, "refresh_ms", 0), 0)
 	}
 	clua.pop(engine.state, 1)

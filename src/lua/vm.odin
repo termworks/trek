@@ -21,6 +21,7 @@ Decor_Settings :: struct {
 	footer:     string,
 	dialog:     string,
 	empty:      string,
+	sidebar:    string,
 	refresh_ms: int,
 }
 
@@ -283,6 +284,7 @@ engine_destroy :: proc(engine: ^Engine) {
 	delete(engine.settings.decor.footer)
 	delete(engine.settings.decor.dialog)
 	delete(engine.settings.decor.empty)
+	delete(engine.settings.decor.sidebar)
 	delete(engine.root)
 	delete(engine.config_path)
 	delete(engine.state_path)
