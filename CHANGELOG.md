@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.19] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Add configurable sidebar icon scale
+
 ## [0.1.18] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features
