@@ -708,7 +708,7 @@ shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
 	// The activity column owns every event in its width, including hover: a tab lights
 	// up before the click lands.
 	scale := shell_icon_scale(shell)
-	act_hit := decor.client_has_sidebar_layer(shell.decor_client) ? scale + 1 : shell_activity_width(shell)
+	act_hit := shell.sidebar_layer_active ? scale + 1 : shell_activity_width(shell)
 	if mouse.x < act_hit {
 		shell.hover = -1
 		shell.hover_tab = -1
@@ -767,13 +767,13 @@ shell_slot_icon_offset :: proc(scale: int) -> int {
 
 shell_activity_width :: proc(shell: ^Shell) -> int {
 	scale := shell_icon_scale(shell)
-	if decor.client_has_sidebar_layer(shell.decor_client) do return scale
+	if shell.sidebar_layer_active do return scale
 	if scale <= 1 do return ACTIVITY_WIDTH
 	return scale + 2
 }
 
 shell_content_gutter :: proc(shell: ^Shell) -> int {
-	if decor.client_has_sidebar_layer(shell.decor_client) do return 2
+	if shell.sidebar_layer_active do return 2
 	return CONTENT_GUTTER
 }
 
@@ -1015,13 +1015,12 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 	icon_off := shell_slot_icon_offset(scale)
 	shell.sidebar_icon_scale = scale
 	shell.sidebar_help_row = shell_help_row(shell, buffer.height)
-	act_w := shell_activity_width(shell)
-	gutter := shell_content_gutter(shell)
-	if buffer.width < act_w + gutter + 8 || buffer.height < HEADER_HEIGHT + 1 do return
+	if buffer.height < HEADER_HEIGHT + 1 do return
 	selected_style := tui.Style{fg = tui.DEFAULT_COLOR, bg = tui.SELECTED_BG, attrs = {.Bold}}
 	hover_style := tui.Style{fg = tui.DEFAULT_COLOR, bg = tui.HOVER_BG}
 	now_ms := shell_now_ms()
 	dctx: decor.Context
+	layer_w := scale
 	if decor.client_enabled(shell.decor_client) {
 		dctx = shell_decor_context(shell)
 		stabs := make([dynamic]decor.Sidebar_Tab, 0, len(shell.tabs), context.temp_allocator)
@@ -1046,7 +1045,7 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 			slot_i += 1
 		}
 		dctx.sidebar_tabs = stabs[:]
-		dctx.sidebar_width = act_w
+		dctx.sidebar_width = layer_w
 		dctx.sidebar_height = buffer.height
 		dctx.sidebar_origin = shell_activity_origin(shell, buffer.height)
 		dctx.sidebar_slot = slot_h
@@ -1056,7 +1055,7 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 	}
 	sidebar_delegated := false
 	if decor.client_has_sidebar_layer(shell.decor_client) {
-		if ansi, layer, ok := decor.render_surface(shell.decor_client, shell.decor_client.config.sidebar, act_w, buffer.height, dctx, now_ms); ok && layer.present {
+		if ansi, layer, ok := decor.render_surface(shell.decor_client, shell.decor_client.config.sidebar, layer_w, buffer.height, dctx, now_ms); ok && layer.present {
 			shell.sidebar_layer_active = true
 			shell.sidebar_ansi = ansi
 			shell.sidebar_layer = layer
@@ -1072,6 +1071,12 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 			}
 			sidebar_delegated = true
 		}
+	}
+	act_w := shell_activity_width(shell)
+	gutter := shell_content_gutter(shell)
+	if buffer.width < act_w + gutter + 8 {
+		shell.sidebar_layer_active = false
+		return
 	}
 	if !sidebar_delegated do shell_draw_activity(shell, buffer)
 	tab := shell_active_tab(shell)

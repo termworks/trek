@@ -477,7 +477,7 @@ test_buffer_draw_scaled_icon_emits_osc66 :: proc(t: ^testing.T) {
 
 	rendered := buffer_render_diff(&buffer)
 	defer delete(rendered)
-	testing.expect(t, strings.contains(rendered, "\x1b]66;s=2;?\x1b\\"))
+	testing.expect(t, strings.contains(rendered, "\x1b]66;s=2:v=2:h=2;?\x1b\\"))
 	// Row 3 skips the bottom continuation cells (cols 2..3) and repositions to col 4 for 'Z'.
 	testing.expect(t, strings.contains(rendered, "\x1b[3;4H"))
 }

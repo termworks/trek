@@ -11,7 +11,8 @@ import "core:time"
 import tui "../tui"
 
 MAX_FRAME :: 512 * 1024
-READ_TIMEOUT_MS :: 80
+READ_TIMEOUT_MS :: 250
+STARTUP_READ_TIMEOUT_MS :: 1000
 
 Config :: struct {
 	exec:       string,
@@ -609,8 +610,10 @@ render_zone :: proc(
 		}
 	}
 
+	was_running := client.running
 	if !client_ensure_started(client) do return nil, false
 	if len(req_json) > MAX_FRAME do return nil, false
+	timeout_ms := READ_TIMEOUT_MS if was_running else STARTUP_READ_TIMEOUT_MS
 
 	n := u32(len(req_json))
 	hdr := [4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
@@ -621,7 +624,7 @@ render_zone :: proc(
 	}
 
 	resp_hdr: [4]byte
-	if !read_exact_timeout(client.stdout_r, resp_hdr[:], READ_TIMEOUT_MS) {
+	if !read_exact_timeout(client.stdout_r, resp_hdr[:], timeout_ms) {
 		client_stop(client)
 		client.failed = true
 		return nil, false
@@ -633,7 +636,7 @@ render_zone :: proc(
 		return nil, false
 	}
 	body := make([]byte, int(resp_len), context.temp_allocator)
-	if !read_exact_timeout(client.stdout_r, body, READ_TIMEOUT_MS) {
+	if !read_exact_timeout(client.stdout_r, body, timeout_ms) {
 		client_stop(client)
 		client.failed = true
 		return nil, false
@@ -765,9 +768,11 @@ render_surface :: proc(
 		}
 	}
 
+	was_running := client.running
 	if !client_ensure_started(client) do return "", {}, false
 	req_json := build_request_json_ex(zone, "surface", width, height, true, ctx, now_ms, context.temp_allocator)
 	if len(req_json) > MAX_FRAME do return "", {}, false
+	timeout_ms := READ_TIMEOUT_MS if was_running else STARTUP_READ_TIMEOUT_MS
 
 	n := u32(len(req_json))
 	hdr := [4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
@@ -778,7 +783,7 @@ render_surface :: proc(
 	}
 
 	resp_hdr: [4]byte
-	if !read_exact_timeout(client.stdout_r, resp_hdr[:], READ_TIMEOUT_MS) {
+	if !read_exact_timeout(client.stdout_r, resp_hdr[:], timeout_ms) {
 		client_stop(client)
 		client.failed = true
 		return "", {}, false
@@ -790,7 +795,7 @@ render_surface :: proc(
 		return "", {}, false
 	}
 	body := make([]byte, int(resp_len), context.temp_allocator)
-	if !read_exact_timeout(client.stdout_r, body, READ_TIMEOUT_MS) {
+	if !read_exact_timeout(client.stdout_r, body, timeout_ms) {
 		client_stop(client)
 		client.failed = true
 		return "", {}, false
@@ -899,13 +904,13 @@ format_scaled_sidebar :: proc(
 	for item in items {
 		if item.active || item.hover do continue
 		if item.row < 0 || item.row + scale > h do continue
-		fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;245;2m\x1b]66;s=%d;%s\x1b\\", item.row + 1, scale, item.icon)
+		fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;245;2m\x1b]66;s=%d:v=2:h=2;%s\x1b\\", item.row + 1, scale, item.icon)
 	}
 	if help_row >= 0 && help_row + scale <= h {
 		if hover_help {
-			fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;15;1m\x1b]66;s=%d;?\x1b\\", help_row + 1, scale)
+			fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;15;1m\x1b]66;s=%d:v=2:h=2;?\x1b\\", help_row + 1, scale)
 		} else {
-			fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;245;2m\x1b]66;s=%d;?\x1b\\", help_row + 1, scale)
+			fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;245;2m\x1b]66;s=%d:v=2:h=2;?\x1b\\", help_row + 1, scale)
 		}
 	}
 	strings.write_string(&b, "\x1b[0m")
@@ -1013,7 +1018,7 @@ sidebar_layer_flush :: proc(
 		}
 		hcnt: string
 		if scale > 1 {
-			hcnt = fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m\x1b]66;s=%d;%s\x1b\\\x1b[0m", scale, hover_icon, allocator = context.temp_allocator)
+			hcnt = fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m\x1b]66;s=%d:v=2:h=2;%s\x1b\\\x1b[0m", scale, hover_icon, allocator = context.temp_allocator)
 		} else {
 			hcnt = w >= 3 ? fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m %s \x1b[0m", hover_icon, allocator = context.temp_allocator) : fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m%s\x1b[0m", hover_icon, allocator = context.temp_allocator)
 		}
@@ -1048,7 +1053,7 @@ sidebar_layer_flush :: proc(
 		}
 		acnt: string
 		if scale > 1 {
-			acnt = fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m\x1b]66;s=%d;%s\x1b\\\x1b[0m", afg, scale, active_icon, allocator = context.temp_allocator)
+			acnt = fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m\x1b]66;s=%d:v=2:h=2;%s\x1b\\\x1b[0m", afg, scale, active_icon, allocator = context.temp_allocator)
 		} else {
 			acnt = w >= 3 ? fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m %s \x1b[0m", afg, active_icon, allocator = context.temp_allocator) : fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m%s\x1b[0m", afg, active_icon, allocator = context.temp_allocator)
 		}

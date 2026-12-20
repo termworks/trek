@@ -100,12 +100,12 @@ test_format_scaled_sidebar_and_context_scale :: proc(t: ^testing.T) {
 	}
 	out := format_scaled_sidebar(items, 16, 13, false, 2, context.allocator)
 	defer delete(out)
-	testing.expect(t, !strings.contains(out, "\x1b]66;s=2;A\x1b\\"))
+	testing.expect(t, !strings.contains(out, "\x1b]66;s=2:v=2:h=2;A\x1b\\"))
 	testing.expect(t, strings.contains(out, "\x1b[6;1H"))
-	testing.expect(t, strings.contains(out, "\x1b]66;s=2;B\x1b\\"))
-	testing.expect(t, !strings.contains(out, "\x1b]66;s=2;C\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]66;s=2:v=2:h=2;B\x1b\\"))
+	testing.expect(t, !strings.contains(out, "\x1b]66;s=2:v=2:h=2;C\x1b\\"))
 	testing.expect(t, strings.contains(out, "\x1b[14;1H"))
-	testing.expect(t, strings.contains(out, "\x1b]66;s=2;?\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b]66;s=2:v=2:h=2;?\x1b\\"))
 
 	ctx := Context{
 		sidebar_width      = 2,

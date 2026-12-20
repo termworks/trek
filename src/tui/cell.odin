@@ -220,7 +220,7 @@ buffer_render_diff :: proc(buffer: ^Buffer, allocator := context.allocator) -> s
 					have_style = true
 				}
 				if cell.scale > 1 {
-					fmt.sbprintf(&builder, "\x1b]66;s=%d;%r\x1b\\", cell.scale, cell.rune)
+					fmt.sbprintf(&builder, "\x1b]66;s=%d:v=2:h=2;%r\x1b\\", cell.scale, cell.rune)
 					skip_cols = int(cell.scale) - 1
 				} else {
 					strings.write_rune(&builder, cell.rune)
