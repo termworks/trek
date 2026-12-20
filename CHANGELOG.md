@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.20] - 2026-12-20
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Center scaled icons and sync sidebar
+
 ## [0.1.19] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features
