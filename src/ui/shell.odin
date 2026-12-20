@@ -49,9 +49,16 @@ Shell :: struct {
 	footer:          string,
 	overlay:         Overlay,
 	config:          ^luaconfig.Engine,
-	decor_client:    ^decor.Client,
-	sparks_emitter:  ^sparks.Emitter,
-	preview_active:  bool,
+	decor_client:         ^decor.Client,
+	sparks_emitter:       ^sparks.Emitter,
+	sidebar_layer_active: bool,
+	sidebar_ansi:         string,
+	sidebar_layer:        decor.Layer_Spec,
+	sidebar_active_row:   int,
+	sidebar_active_icon:  string,
+	sidebar_hover_row:    int,
+	sidebar_hover_icon:   string,
+	preview_active:       bool,
 	menu_entries:    [dynamic]model.Menu_Entry,
 	preferences:     ^settings.Preferences,
 	allocator:       runtime.Allocator,
@@ -695,7 +702,8 @@ shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
 	}
 	// The activity column owns every event in its width, including hover: a tab lights
 	// up before the click lands.
-	if mouse.x < ACTIVITY_WIDTH {
+	act_hit := max(shell_activity_width(shell), decor.client_has_sidebar_layer(shell.decor_client) ? 2 : ACTIVITY_WIDTH)
+	if mouse.x < act_hit {
 		shell.hover = -1
 		shell.hover_tab = -1
 		for slot in 0 ..< shell_visible_count(shell) {
@@ -734,6 +742,16 @@ shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
 	}
 }
 
+shell_activity_width :: proc(shell: ^Shell) -> int {
+	if decor.client_has_sidebar_layer(shell.decor_client) do return 1
+	return ACTIVITY_WIDTH
+}
+
+shell_content_gutter :: proc(shell: ^Shell) -> int {
+	if decor.client_has_sidebar_layer(shell.decor_client) do return 2
+	return CONTENT_GUTTER
+}
+
 shell_cursor_position :: proc(shell: ^Shell, width, height: int) -> (int, int, bool) {
 	if shell.overlay.kind == .Prompt {
 		rect := overlay_rect(&shell.overlay, width, height)
@@ -746,8 +764,10 @@ shell_cursor_position :: proc(shell: ^Shell, width, height: int) -> (int, int, b
 	if row == nil || row.kind != .Commit_Box do return 0, 0, false
 	line := shell_row_top(shell, shell.selected) - shell.scroll + HEADER_HEIGHT
 	if line < HEADER_HEIGHT || line + 1 >= height - shell_footer_height(shell) do return 0, 0, false
-	column := min(tui.text_width(row.input_value), max(width - ACTIVITY_WIDTH - CONTENT_GUTTER - 5, 0))
-	return ACTIVITY_WIDTH + CONTENT_GUTTER + 1 + column, line + 1, true
+	act_w := shell_activity_width(shell)
+	gutter := shell_content_gutter(shell)
+	column := min(tui.text_width(row.input_value), max(width - act_w - gutter - 5, 0))
+	return act_w + gutter + 1 + column, line + 1, true
 }
 
 fill_rect :: proc(buffer: ^tui.Buffer, rect: tui.Rect, style: tui.Style) {
@@ -886,7 +906,7 @@ shell_draw_activity :: proc(shell: ^Shell, buffer: ^tui.Buffer) {
 
 shell_draw_header :: proc(shell: ^Shell, buffer: ^tui.Buffer, tab: ^tabpkg.Tab, dctx: decor.Context, now_ms: i64) {
 	y := 0
-	x := ACTIVITY_WIDTH + CONTENT_GUTTER
+	x := shell_activity_width(shell) + shell_content_gutter(shell)
 	if shell.decor_client != nil && shell.decor_client.config.header != "" {
 		w := max(buffer.width - x, 0)
 		if runs, ok := decor.render_zone(shell.decor_client, shell.decor_client.config.header, w, dctx, now_ms); ok && len(runs) > 0 {
@@ -931,18 +951,65 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 	tui.layout_clear(layout)
 	shell.last_width = buffer.width
 	shell.last_height = buffer.height
-	if buffer.width < ACTIVITY_WIDTH + CONTENT_GUTTER + 8 || buffer.height < HEADER_HEIGHT + 1 do return
+	shell.sidebar_layer_active = false
+	shell.sidebar_ansi = ""
+	shell.sidebar_layer = {}
+	shell.sidebar_active_row = -1
+	shell.sidebar_active_icon = ""
+	shell.sidebar_hover_row = -1
+	shell.sidebar_hover_icon = ""
+	act_w := shell_activity_width(shell)
+	gutter := shell_content_gutter(shell)
+	if buffer.width < act_w + gutter + 8 || buffer.height < HEADER_HEIGHT + 1 do return
 	selected_style := tui.Style{fg = tui.DEFAULT_COLOR, bg = tui.SELECTED_BG, attrs = {.Bold}}
 	hover_style := tui.Style{fg = tui.DEFAULT_COLOR, bg = tui.HOVER_BG}
-	shell_draw_activity(shell, buffer)
-	tab := shell_active_tab(shell)
-	if tab == nil do return
 	now_ms := shell_now_ms()
 	dctx: decor.Context
-	if decor.client_enabled(shell.decor_client) do dctx = shell_decor_context(shell)
+	if decor.client_enabled(shell.decor_client) {
+		dctx = shell_decor_context(shell)
+		stabs := make([dynamic]decor.Sidebar_Tab, 0, len(shell.tabs), context.temp_allocator)
+		for &t, index in shell.tabs {
+			if !tabpkg.tab_visible(&t) do continue
+			append(&stabs, decor.Sidebar_Tab{
+				name   = t.name,
+				icon   = t.icon,
+				active = index == shell.active,
+				hover  = index == shell.hover_tab,
+			})
+		}
+		dctx.sidebar_tabs = stabs[:]
+		dctx.sidebar_width = act_w
+		dctx.sidebar_height = buffer.height
+		dctx.sidebar_origin = shell_activity_origin(shell, buffer.height)
+		dctx.sidebar_slot = ACTIVITY_SLOT
+		dctx.help_row = shell_help_row(shell, buffer.height)
+		dctx.hover_help = shell.hover_help
+	}
+	sidebar_delegated := false
+	if decor.client_has_sidebar_layer(shell.decor_client) {
+		if ansi, layer, ok := decor.render_surface(shell.decor_client, shell.decor_client.config.sidebar, act_w, buffer.height, dctx, now_ms); ok && layer.present {
+			shell.sidebar_layer_active = true
+			shell.sidebar_ansi = ansi
+			shell.sidebar_layer = layer
+			if active_slot := shell_slot_of(shell, shell.active); active_slot >= 0 {
+				top, _ := shell_activity_bounds(shell, active_slot, buffer.height)
+				shell.sidebar_active_row = top + ACTIVITY_SLOT / 2
+				shell.sidebar_active_icon = shell_tab_icon(shell, shell.active)
+			}
+			if hover_slot := shell_slot_of(shell, shell.hover_tab); hover_slot >= 0 && shell.hover_tab != shell.active {
+				top, _ := shell_activity_bounds(shell, hover_slot, buffer.height)
+				shell.sidebar_hover_row = top + ACTIVITY_SLOT / 2
+				shell.sidebar_hover_icon = shell_tab_icon(shell, shell.hover_tab)
+			}
+			sidebar_delegated = true
+		}
+	}
+	if !sidebar_delegated do shell_draw_activity(shell, buffer)
+	tab := shell_active_tab(shell)
+	if tab == nil do return
 	shell_draw_header(shell, buffer, tab, dctx, now_ms)
-	content_x := ACTIVITY_WIDTH + CONTENT_GUTTER
-	content_width := buffer.width - ACTIVITY_WIDTH - CONTENT_GUTTER
+	content_x := act_w + gutter
+	content_width := buffer.width - act_w - gutter
 	// Rows are built for a width; if it changed, they must be rebuilt before they are
 	// measured or drawn, or a wrapped row reports a stale height.
 	if content_width != shell.content_width {

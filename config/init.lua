@@ -30,6 +30,7 @@ trek.preview_shrink = 40
 --   footer = "trek.footer",
 --   dialog = "trek.dialog",
 --   empty = "trek.empty",
+--   sidebar = "trek.sidebar",
 --   refresh_ms = 250,
 -- }
 --

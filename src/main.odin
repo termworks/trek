@@ -16,7 +16,7 @@ import live "./live"
 import preview "./preview"
 import ui "./ui"
 
-VERSION :: "0.1.17"
+VERSION :: "0.1.18"
 
 Options :: struct {
 	root:      string,
@@ -257,10 +257,16 @@ run_tui :: proc(root: string, options: Options) -> bool {
 		footer     = config.settings.decor.footer,
 		dialog     = config.settings.decor.dialog,
 		empty      = config.settings.decor.empty,
+		sidebar    = config.settings.decor.sidebar,
 		refresh_ms = config.settings.decor.refresh_ms,
 	})
 	defer decor.client_destroy(&decor_client)
 	ui.shell_set_decor(&shell, &decor_client)
+
+	sidebar_layer: decor.Sidebar_Layer
+	decor.sidebar_layer_init(&sidebar_layer)
+	defer decor.sidebar_layer_destroy(&sidebar_layer)
+	defer decor.sidebar_layer_clear(&sidebar_layer, terminal.active)
 
 	spark_emitter: sparks.Emitter
 	sparks.emitter_init(&spark_emitter, sparks.detect_enabled(config.settings.sparks_set, config.settings.sparks))
@@ -379,6 +385,21 @@ run_tui :: proc(root: string, options: Options) -> bool {
 		if framed do tui.draw_frame(&buffer, view, tui.Style{fg = tui.RAMP_BORDER})
 		tui.buffer_blit(&buffer, &content, inner.x, inner.y)
 		if !tui.buffer_flush(&buffer) do return false
+		decor.sidebar_layer_flush(
+			&sidebar_layer,
+			terminal.active,
+			shell.sidebar_layer_active && shell.overlay.kind == .None,
+			inner.x,
+			inner.y,
+			ui.shell_activity_width(&shell),
+			inner.height,
+			shell.sidebar_ansi,
+			shell.sidebar_layer,
+			shell.sidebar_active_row,
+			shell.sidebar_active_icon,
+			shell.sidebar_hover_row,
+			shell.sidebar_hover_icon,
+		)
 		cursor_x, cursor_y, cursor_visible := ui.shell_cursor_position(&shell, content.width, content.height)
 		tui.terminal_cursor(cursor_visible, cursor_x + inner.x, cursor_y + inner.y)
 		sparks.flush(&spark_emitter, terminal.active)
@@ -428,6 +449,7 @@ run_tui :: proc(root: string, options: Options) -> bool {
 				}
 				ui.shell_apply_lua_pending(&shell)
 				if len(config.pending_suspend) > 0 {
+					decor.sidebar_layer_clear(&sidebar_layer, terminal.active)
 					sparks.emit_open(&spark_emitter, ui.shell_selected_screen_y(&shell), sparks.media_kind(row_path, is_dir))
 					sparks.flush(&spark_emitter, terminal.active)
 				}

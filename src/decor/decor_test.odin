@@ -72,3 +72,20 @@ test_build_request_json_valid :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, len(runs), 1)
 }
+
+@(test)
+test_parse_response_surface_with_layer :: proc(t: ^testing.T) {
+	payload := `{"ok":true,"version":1,"output":{"mode":"surface","width":3,"height":4,"ansi":" a \r\n b ","layer":{"role":"bar","pad_x":10,"pad_y":6,"border_w":2}}}`
+	ansi, layer, ok := parse_response_surface(transmute([]byte)payload)
+	defer {
+		delete(ansi)
+		layer_spec_destroy(&layer)
+	}
+	testing.expect(t, ok)
+	testing.expect_value(t, ansi, " a \r\n b ")
+	testing.expect(t, layer.present)
+	testing.expect_value(t, layer.role, "bar")
+	testing.expect_value(t, layer.pad_x, 10)
+	testing.expect_value(t, layer.pad_y, 6)
+	testing.expect_value(t, layer.border_w, 2)
+}

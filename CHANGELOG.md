@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.18] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Delegate sidebar to pixy layer box
+
 ## [0.1.17] - 2026-12-18
 
 ### <!-- 0 -->⛰️  Features
