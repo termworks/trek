@@ -9,6 +9,7 @@ Cell :: struct {
 	rune:         rune,
 	style:        Style,
 	continuation: bool,
+	scale:        u8,
 }
 
 Buffer :: struct {
@@ -124,6 +125,25 @@ buffer_draw_text :: proc(buffer: ^Buffer, x, y: int, value: string, style := PLA
 	return column - x
 }
 
+buffer_draw_scaled_icon :: proc(buffer: ^Buffer, x, y: int, value: string, scale: int, style := PLAIN_STYLE) {
+	if scale <= 1 {
+		buffer_draw_text(buffer, x, y, value, style, 1)
+		return
+	}
+	s := clamp(scale, 2, 7)
+	r, _ := utf8.decode_rune_in_string(value)
+	if r == utf8.RUNE_ERROR || r == 0 do r = ' '
+	for dy in 0 ..< s {
+		for dx in 0 ..< s {
+			if dx == 0 && dy == 0 {
+				buffer_set(buffer, x, y, Cell{rune = r, style = style, scale = u8(s)})
+			} else {
+				buffer_set(buffer, x + dx, y + dy, Cell{rune = ' ', style = style, continuation = true})
+			}
+		}
+	}
+}
+
 write_color :: proc(builder: ^strings.Builder, color: Color, foreground: bool) {
 	prefix := 38
 	if !foreground {
@@ -172,11 +192,26 @@ buffer_render_diff :: proc(buffer: ^Buffer, allocator := context.allocator) -> s
 				x += 1
 				continue
 			}
+			if buffer.cells[index].continuation {
+				buffer.previous[index] = buffer.cells[index]
+				x += 1
+				continue
+			}
 			fmt.sbprintf(&builder, "\x1b[%d;%dH", y + 1, x + 1)
+			skip_cols := 0
 			for x < buffer.width {
 				index = y * buffer.width + x
 				cell := buffer.cells[index]
 				if x > 0 && cell == buffer.previous[index] {
+					break
+				}
+				if cell.continuation {
+					buffer.previous[index] = cell
+					x += 1
+					if skip_cols > 0 {
+						skip_cols -= 1
+						continue
+					}
 					break
 				}
 				if !have_style || cell.style != active_style {
@@ -184,8 +219,14 @@ buffer_render_diff :: proc(buffer: ^Buffer, allocator := context.allocator) -> s
 					active_style = cell.style
 					have_style = true
 				}
-				if !cell.continuation {
+				if cell.scale > 1 {
+					fmt.sbprintf(&builder, "\x1b]66;s=%d;%r\x1b\\", cell.scale, cell.rune)
+					skip_cols = int(cell.scale) - 1
+				} else {
 					strings.write_rune(&builder, cell.rune)
+					encoded, n := utf8.encode_rune(cell.rune)
+					_, _, w := utf8.grapheme_count(string(encoded[:n]))
+					skip_cols = max(w - 1, 0)
 				}
 				buffer.previous[index] = cell
 				x += 1

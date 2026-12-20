@@ -399,6 +399,10 @@ run_tui :: proc(root: string, options: Options) -> bool {
 			shell.sidebar_active_icon,
 			shell.sidebar_hover_row,
 			shell.sidebar_hover_icon,
+			shell.sidebar_items[:],
+			shell.sidebar_help_row,
+			shell.hover_help,
+			shell.sidebar_icon_scale,
 		)
 		cursor_x, cursor_y, cursor_visible := ui.shell_cursor_position(&shell, content.width, content.height)
 		tui.terminal_cursor(cursor_visible, cursor_x + inner.x, cursor_y + inner.y)

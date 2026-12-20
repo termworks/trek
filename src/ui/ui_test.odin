@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:path/filepath"
 import "core:testing"
+import luaconfig "../lua"
 import model "../model"
 import settings "../settings"
 import tabpkg "../tabs"
@@ -378,4 +379,41 @@ test_launch_lands_the_cursor_on_a_row :: proc(t: ^testing.T) {
 	shell_reload(&shell)
 	shell_apply_selection(&shell, tabpkg.Tab_Result{select_id = "/elsewhere/gone.txt", select_first = true})
 	testing.expect_value(t, shell.selected, 0)
+}
+
+@(test)
+test_shell_renders_scaled_activity_bar :: proc(t: ^testing.T) {
+	engine: luaconfig.Engine
+	engine.settings.icon_scale = 2
+
+	shell: Shell
+	shell_init(&shell)
+	defer shell_destroy(&shell)
+	shell_set_config(&shell, &engine)
+	shell_add_tab(&shell, fake_tab("tree"))
+	shell_add_tab(&shell, fake_tab("changes"))
+
+	testing.expect_value(t, shell_icon_scale(&shell), 2)
+	testing.expect_value(t, shell_activity_width(&shell), 4)
+	testing.expect_value(t, shell_activity_slot(&shell), 3)
+
+	buffer: tui.Buffer
+	tui.buffer_init(&buffer, 40, 14)
+	defer tui.buffer_destroy(&buffer)
+	layout: tui.Layout
+	tui.layout_init(&layout)
+	defer tui.layout_destroy(&layout)
+	shell_render(&shell, &buffer, &layout)
+
+	top, _ := shell_activity_bounds(&shell, 0, buffer.height)
+	icon_cell, ok := tui.buffer_get(&buffer, 1, top)
+	testing.expect(t, ok)
+	testing.expect_value(t, icon_cell.rune, 'x')
+	testing.expect_value(t, icon_cell.scale, u8(2))
+	testing.expect_value(t, icon_cell.style.bg, tui.ACTIVITY_ACTIVE_BG)
+
+	// Clicking the second slot switches to tab 1.
+	top1, _ := shell_activity_bounds(&shell, 1, buffer.height)
+	shell_mouse(&shell, tui.Mouse_Event{x = 1, y = top1 + 1, button = 0, action = .Press}, 40, 14)
+	testing.expect_value(t, shell.active, 1)
 }

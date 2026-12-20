@@ -1,5 +1,6 @@
 package decor
 
+import "core:strings"
 import "core:testing"
 import tui "../tui"
 
@@ -88,4 +89,29 @@ test_parse_response_surface_with_layer :: proc(t: ^testing.T) {
 	testing.expect_value(t, layer.pad_x, 10)
 	testing.expect_value(t, layer.pad_y, 6)
 	testing.expect_value(t, layer.border_w, 2)
+}
+
+@(test)
+test_format_scaled_sidebar_and_context_scale :: proc(t: ^testing.T) {
+	items := []Sidebar_Icon_Item{
+		{row = 2, icon = "A", active = true, hover = false},
+		{row = 5, icon = "B", active = false, hover = false},
+		{row = 8, icon = "C", active = false, hover = true},
+	}
+	out := format_scaled_sidebar(items, 16, 13, false, 2, context.allocator)
+	defer delete(out)
+	testing.expect(t, !strings.contains(out, "\x1b]66;s=2;A\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b[6;1H"))
+	testing.expect(t, strings.contains(out, "\x1b]66;s=2;B\x1b\\"))
+	testing.expect(t, !strings.contains(out, "\x1b]66;s=2;C\x1b\\"))
+	testing.expect(t, strings.contains(out, "\x1b[14;1H"))
+	testing.expect(t, strings.contains(out, "\x1b]66;s=2;?\x1b\\"))
+
+	ctx := Context{
+		sidebar_width      = 2,
+		sidebar_height     = 16,
+		sidebar_icon_scale = 2,
+	}
+	req := build_request_json("trek.sidebar", 2, ctx, 1000, context.temp_allocator)
+	testing.expect(t, strings.contains(req, `"sidebar_icon_scale":2`))
 }

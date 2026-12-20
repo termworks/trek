@@ -33,6 +33,7 @@ Settings :: struct {
 	align:          string,
 	border:         bool,
 	preview_shrink: int,
+	icon_scale:     int,
 	decor:          Decor_Settings,
 	sparks_set:     bool,
 	sparks:         bool,

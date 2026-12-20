@@ -58,6 +58,9 @@ Shell :: struct {
 	sidebar_active_icon:  string,
 	sidebar_hover_row:    int,
 	sidebar_hover_icon:   string,
+	sidebar_items:        [dynamic]decor.Sidebar_Icon_Item,
+	sidebar_help_row:     int,
+	sidebar_icon_scale:   int,
 	preview_active:       bool,
 	menu_entries:    [dynamic]model.Menu_Entry,
 	preferences:     ^settings.Preferences,
@@ -71,6 +74,7 @@ shell_init :: proc(shell: ^Shell, allocator := context.allocator) {
 	shell.rows = make([dynamic]tabpkg.Row, allocator)
 	shell.menu_entries = make([dynamic]model.Menu_Entry, allocator)
 	shell.help_lines = make([dynamic]string, allocator)
+	shell.sidebar_items = make([dynamic]decor.Sidebar_Icon_Item, allocator)
 	shell.selected = -1
 	shell.hover = -1
 	shell.hover_tab = -1
@@ -92,6 +96,7 @@ shell_destroy :: proc(shell: ^Shell) {
 	shell_clear_menu(shell)
 	delete(shell.menu_entries)
 	delete(shell.help_lines)
+	delete(shell.sidebar_items)
 	overlay_destroy(&shell.overlay)
 	shell^ = {}
 }
@@ -127,7 +132,7 @@ shell_tab_slot_y :: proc(shell: ^Shell, tab_index: int) -> int {
 	if slot < 0 do return 1
 	h := shell.last_height if shell.last_height > 0 else 24
 	top, _ := shell_activity_bounds(shell, slot, h)
-	return top + ACTIVITY_SLOT / 2
+	return top + shell_slot_icon_offset(shell_icon_scale(shell))
 }
 
 shell_emit_dialog :: proc(shell: ^Shell, open: bool) {
@@ -702,7 +707,8 @@ shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
 	}
 	// The activity column owns every event in its width, including hover: a tab lights
 	// up before the click lands.
-	act_hit := max(shell_activity_width(shell), decor.client_has_sidebar_layer(shell.decor_client) ? 2 : ACTIVITY_WIDTH)
+	scale := shell_icon_scale(shell)
+	act_hit := decor.client_has_sidebar_layer(shell.decor_client) ? scale + 1 : shell_activity_width(shell)
 	if mouse.x < act_hit {
 		shell.hover = -1
 		shell.hover_tab = -1
@@ -715,7 +721,8 @@ shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
 				return
 			}
 		}
-		shell.hover_help = mouse.y == shell_help_row(shell, height)
+		help_y := shell_help_row(shell, height)
+		shell.hover_help = mouse.y >= help_y && mouse.y < help_y + scale
 		if shell.hover_help && mouse.action == .Press {
 			shell_open_help(shell)
 			return
@@ -742,9 +749,27 @@ shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
 	}
 }
 
+shell_icon_scale :: proc(shell: ^Shell) -> int {
+	if shell == nil || shell.config == nil do return 1
+	return clamp(shell.config.settings.icon_scale, 1, 7)
+}
+
+shell_activity_slot :: proc(shell: ^Shell) -> int {
+	scale := shell_icon_scale(shell)
+	if scale <= 1 do return ACTIVITY_SLOT
+	return scale + 1
+}
+
+shell_slot_icon_offset :: proc(scale: int) -> int {
+	if scale <= 1 do return ACTIVITY_SLOT / 2
+	return 0
+}
+
 shell_activity_width :: proc(shell: ^Shell) -> int {
-	if decor.client_has_sidebar_layer(shell.decor_client) do return 1
-	return ACTIVITY_WIDTH
+	scale := shell_icon_scale(shell)
+	if decor.client_has_sidebar_layer(shell.decor_client) do return scale
+	if scale <= 1 do return ACTIVITY_WIDTH
+	return scale + 2
 }
 
 shell_content_gutter :: proc(shell: ^Shell) -> int {
@@ -833,53 +858,79 @@ shell_ensure_visible_active :: proc(shell: ^Shell) {
 }
 
 shell_activity_origin :: proc(shell: ^Shell, height: int) -> int {
-	usable := max(height - shell_footer_height(shell) - 2, 0)
-	block := shell_visible_count(shell) * ACTIVITY_SLOT
+	scale := shell_icon_scale(shell)
+	usable := max(height - shell_footer_height(shell) - scale - 1, 0)
+	block := shell_visible_count(shell) * shell_activity_slot(shell)
 	return max((usable - block) / 2, 0)
 }
 
 // Row range of a slot, counted in visible positions rather than tab indices.
 shell_activity_bounds :: proc(shell: ^Shell, slot, height: int) -> (int, int) {
 	if slot < 0 || slot >= shell_visible_count(shell) do return 0, 0
-	top := shell_activity_origin(shell, height) + slot * ACTIVITY_SLOT
-	return top, top + ACTIVITY_SLOT
+	slot_h := shell_activity_slot(shell)
+	top := shell_activity_origin(shell, height) + slot * slot_h
+	return top, top + slot_h
 }
 
 // One slot. The active tab lights its whole middle row with the selection colour and
 // caps it above and below with half blocks drawn in that same colour, so the
 // highlight reads as a capsule around the icon rather than a hard rectangle.
 // The icon on its slot's middle row, dim unless this tab is the active one.
-shell_draw_icon :: proc(buffer: ^tui.Buffer, middle: int, icon: string, style: tui.Style) {
-	if middle < 0 || middle >= buffer.height do return
-	x := max((ACTIVITY_WIDTH - tui.text_width(icon)) / 2, 0)
-	tui.buffer_draw_text(buffer, x, middle, icon, style, ACTIVITY_WIDTH - x)
+shell_draw_icon :: proc(shell: ^Shell, buffer: ^tui.Buffer, top_row: int, icon: string, style: tui.Style) {
+	scale := shell_icon_scale(shell)
+	if top_row < 0 || top_row + scale > buffer.height do return
+	act_w := shell_activity_width(shell)
+	if scale > 1 {
+		x := max((act_w - scale) / 2, 0)
+		tui.buffer_draw_scaled_icon(buffer, x, top_row, icon, scale, style)
+		return
+	}
+	x := max((act_w - tui.text_width(icon)) / 2, 0)
+	tui.buffer_draw_text(buffer, x, top_row, icon, style, act_w - x)
 }
 
 // The lit capsule: a full row under the icon, capped above and below by half blocks
 // in the same colour. At this slot height the caps land on the neighbouring slots'
 // blank rows, so it is drawn as an overlay after every slot has its icon.
-shell_draw_capsule :: proc(buffer: ^tui.Buffer, middle: int, icon: string, colour: tui.Color) {
-	for x in 0 ..< ACTIVITY_WIDTH {
-		if middle - 1 >= 0 {
-			tui.buffer_set(buffer, x, middle - 1, tui.Cell{rune = '▄', style = tui.Style{fg = colour, bg = tui.ACTIVITY_BG}})
+shell_draw_capsule :: proc(shell: ^Shell, buffer: ^tui.Buffer, top_row: int, icon: string, colour: tui.Color) {
+	scale := shell_icon_scale(shell)
+	act_w := shell_activity_width(shell)
+	if scale > 1 {
+		for dy in 0 ..< scale {
+			if top_row + dy >= 0 && top_row + dy < buffer.height {
+				for x in 0 ..< act_w {
+					tui.buffer_set(buffer, x, top_row + dy, tui.Cell{rune = ' ', style = tui.Style{bg = colour}})
+				}
+			}
 		}
-		if middle >= 0 && middle < buffer.height {
-			tui.buffer_set(buffer, x, middle, tui.Cell{rune = ' ', style = tui.Style{bg = colour}})
+		shell_draw_icon(shell, buffer, top_row, icon, tui.Style{fg = tui.RAMP_BRIGHT, bg = colour})
+		return
+	}
+	for x in 0 ..< act_w {
+		if top_row - 1 >= 0 {
+			tui.buffer_set(buffer, x, top_row - 1, tui.Cell{rune = '▄', style = tui.Style{fg = colour, bg = tui.ACTIVITY_BG}})
 		}
-		if middle + 1 < buffer.height {
-			tui.buffer_set(buffer, x, middle + 1, tui.Cell{rune = '▀', style = tui.Style{fg = colour, bg = tui.ACTIVITY_BG}})
+		if top_row >= 0 && top_row < buffer.height {
+			tui.buffer_set(buffer, x, top_row, tui.Cell{rune = ' ', style = tui.Style{bg = colour}})
+		}
+		if top_row + 1 < buffer.height {
+			tui.buffer_set(buffer, x, top_row + 1, tui.Cell{rune = '▀', style = tui.Style{fg = colour, bg = tui.ACTIVITY_BG}})
 		}
 	}
-	shell_draw_icon(buffer, middle, icon, tui.Style{fg = tui.RAMP_BRIGHT, bg = colour})
+	shell_draw_icon(shell, buffer, top_row, icon, tui.Style{fg = tui.RAMP_BRIGHT, bg = colour})
 }
 
 // Row of the "?" button at the foot of the strip.
 shell_help_row :: proc(shell: ^Shell, height: int) -> int {
-	return max(height - shell_footer_height(shell) - 2, 0)
+	scale := shell_icon_scale(shell)
+	return max(height - shell_footer_height(shell) - scale - 1, 0)
 }
 
 shell_draw_activity :: proc(shell: ^Shell, buffer: ^tui.Buffer) {
-	fill_rect(buffer, tui.Rect{x = 0, y = 0, width = ACTIVITY_WIDTH, height = buffer.height}, tui.Style{bg = tui.ACTIVITY_BG})
+	scale := shell_icon_scale(shell)
+	icon_off := shell_slot_icon_offset(scale)
+	act_w := shell_activity_width(shell)
+	fill_rect(buffer, tui.Rect{x = 0, y = 0, width = act_w, height = buffer.height}, tui.Style{bg = tui.ACTIVITY_BG})
 	slots := shell_visible_count(shell)
 	for slot in 0 ..< slots {
 		index := shell_visible_at(shell, slot)
@@ -887,20 +938,20 @@ shell_draw_activity :: proc(shell: ^Shell, buffer: ^tui.Buffer) {
 		if top >= buffer.height do break
 		if index == shell.active || index == shell.hover_tab do continue
 		style := tui.Style{fg = tui.RAMP_MUTED, bg = tui.ACTIVITY_BG, attrs = {.Dim}}
-		shell_draw_icon(buffer, top + ACTIVITY_SLOT / 2, shell_tab_icon(shell, index), style)
+		shell_draw_icon(shell, buffer, top + icon_off, shell_tab_icon(shell, index), style)
 	}
 	if hover_slot := shell_slot_of(shell, shell.hover_tab); hover_slot >= 0 && shell.hover_tab != shell.active {
 		top, _ := shell_activity_bounds(shell, hover_slot, buffer.height)
-		shell_draw_capsule(buffer, top + ACTIVITY_SLOT / 2, shell_tab_icon(shell, shell.hover_tab), tui.HOVER_BG)
+		shell_draw_capsule(shell, buffer, top + icon_off, shell_tab_icon(shell, shell.hover_tab), tui.HOVER_BG)
 	}
 	if active_slot := shell_slot_of(shell, shell.active); active_slot >= 0 {
 		top, _ := shell_activity_bounds(shell, active_slot, buffer.height)
-		shell_draw_capsule(buffer, top + ACTIVITY_SLOT / 2, shell_tab_icon(shell, shell.active), tui.ACTIVITY_ACTIVE_BG)
+		shell_draw_capsule(shell, buffer, top + icon_off, shell_tab_icon(shell, shell.active), tui.ACTIVITY_ACTIVE_BG)
 	}
 	if help_y := shell_help_row(shell, buffer.height); help_y > 0 {
 		style := tui.Style{fg = shell.hover_help ? tui.RAMP_BRIGHT : tui.RAMP_MUTED, bg = tui.ACTIVITY_BG}
 		if !shell.hover_help do style.attrs = {.Dim}
-		shell_draw_icon(buffer, help_y, "?", style)
+		shell_draw_icon(shell, buffer, help_y, "?", style)
 	}
 }
 
@@ -958,6 +1009,12 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 	shell.sidebar_active_icon = ""
 	shell.sidebar_hover_row = -1
 	shell.sidebar_hover_icon = ""
+	clear(&shell.sidebar_items)
+	scale := shell_icon_scale(shell)
+	slot_h := shell_activity_slot(shell)
+	icon_off := shell_slot_icon_offset(scale)
+	shell.sidebar_icon_scale = scale
+	shell.sidebar_help_row = shell_help_row(shell, buffer.height)
 	act_w := shell_activity_width(shell)
 	gutter := shell_content_gutter(shell)
 	if buffer.width < act_w + gutter + 8 || buffer.height < HEADER_HEIGHT + 1 do return
@@ -968,21 +1025,33 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 	if decor.client_enabled(shell.decor_client) {
 		dctx = shell_decor_context(shell)
 		stabs := make([dynamic]decor.Sidebar_Tab, 0, len(shell.tabs), context.temp_allocator)
+		slot_i := 0
 		for &t, index in shell.tabs {
 			if !tabpkg.tab_visible(&t) do continue
+			is_act := index == shell.active
+			is_hov := index == shell.hover_tab && !is_act
 			append(&stabs, decor.Sidebar_Tab{
 				name   = t.name,
 				icon   = t.icon,
-				active = index == shell.active,
-				hover  = index == shell.hover_tab,
+				active = is_act,
+				hover  = is_hov,
 			})
+			top, _ := shell_activity_bounds(shell, slot_i, buffer.height)
+			append(&shell.sidebar_items, decor.Sidebar_Icon_Item{
+				row    = top + icon_off,
+				icon   = t.icon,
+				active = is_act,
+				hover  = is_hov,
+			})
+			slot_i += 1
 		}
 		dctx.sidebar_tabs = stabs[:]
 		dctx.sidebar_width = act_w
 		dctx.sidebar_height = buffer.height
 		dctx.sidebar_origin = shell_activity_origin(shell, buffer.height)
-		dctx.sidebar_slot = ACTIVITY_SLOT
-		dctx.help_row = shell_help_row(shell, buffer.height)
+		dctx.sidebar_slot = slot_h
+		dctx.sidebar_icon_scale = scale
+		dctx.help_row = shell.sidebar_help_row
 		dctx.hover_help = shell.hover_help
 	}
 	sidebar_delegated := false
@@ -993,12 +1062,12 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 			shell.sidebar_layer = layer
 			if active_slot := shell_slot_of(shell, shell.active); active_slot >= 0 {
 				top, _ := shell_activity_bounds(shell, active_slot, buffer.height)
-				shell.sidebar_active_row = top + ACTIVITY_SLOT / 2
+				shell.sidebar_active_row = top + icon_off
 				shell.sidebar_active_icon = shell_tab_icon(shell, shell.active)
 			}
 			if hover_slot := shell_slot_of(shell, shell.hover_tab); hover_slot >= 0 && shell.hover_tab != shell.active {
 				top, _ := shell_activity_bounds(shell, hover_slot, buffer.height)
-				shell.sidebar_hover_row = top + ACTIVITY_SLOT / 2
+				shell.sidebar_hover_row = top + icon_off
 				shell.sidebar_hover_icon = shell_tab_icon(shell, shell.hover_tab)
 			}
 			sidebar_delegated = true
