@@ -16,7 +16,7 @@ import live "./live"
 import preview "./preview"
 import ui "./ui"
 
-VERSION :: "0.1.17"
+VERSION :: "0.1.18"
 
 Options :: struct {
 	root:      string,
