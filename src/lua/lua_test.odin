@@ -304,3 +304,24 @@ trek.decor = {
 	testing.expect_value(t, engine.settings.decor.empty, "trek.empty")
 	testing.expect_value(t, engine.settings.decor.refresh_ms, 250)
 }
+
+@(test)
+test_icon_scale_setting_defaults_and_clamps :: proc(t: ^testing.T) {
+	engine: Engine
+	testing.expect(t, engine_init(&engine, "/tmp"))
+	defer engine_destroy(&engine)
+	testing.expect(t, engine_read_api(&engine))
+	testing.expect_value(t, engine.settings.icon_scale, 1)
+
+	testing.expect(t, run_source(&engine, `local trek = require("trek"); trek.icon_scale = 2`, "scale_2"))
+	testing.expect(t, engine_read_api(&engine))
+	testing.expect_value(t, engine.settings.icon_scale, 2)
+
+	testing.expect(t, run_source(&engine, `local trek = require("trek"); trek.icon_scale = 99`, "scale_hi"))
+	testing.expect(t, engine_read_api(&engine))
+	testing.expect_value(t, engine.settings.icon_scale, 7)
+
+	testing.expect(t, run_source(&engine, `local trek = require("trek"); trek.icon_scale = 0`, "scale_lo"))
+	testing.expect(t, engine_read_api(&engine))
+	testing.expect_value(t, engine.settings.icon_scale, 1)
+}

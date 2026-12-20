@@ -30,6 +30,13 @@ Sidebar_Tab :: struct {
 	hover:  bool,
 }
 
+Sidebar_Icon_Item :: struct {
+	row:    int,
+	icon:   string,
+	active: bool,
+	hover:  bool,
+}
+
 Context :: struct {
 	tab:             string,
 	title:           string,
@@ -58,13 +65,14 @@ Context :: struct {
 	untracked:       int,
 	ahead:           int,
 	behind:          int,
-	sidebar_tabs:    []Sidebar_Tab,
-	sidebar_width:   int,
-	sidebar_height:  int,
-	sidebar_origin:  int,
-	sidebar_slot:    int,
-	help_row:        int,
-	hover_help:      bool,
+	sidebar_tabs:       []Sidebar_Tab,
+	sidebar_width:      int,
+	sidebar_height:     int,
+	sidebar_origin:     int,
+	sidebar_slot:       int,
+	sidebar_icon_scale: int,
+	help_row:           int,
+	hover_help:         bool,
 }
 
 Layer_Spec :: struct {
@@ -442,6 +450,7 @@ build_request_json_ex :: proc(
 		kv_int(&b, &first, "sidebar_height", ctx.sidebar_height)
 		kv_int(&b, &first, "sidebar_origin", ctx.sidebar_origin)
 		kv_int(&b, &first, "sidebar_slot", ctx.sidebar_slot)
+		kv_int(&b, &first, "sidebar_icon_scale", max(ctx.sidebar_icon_scale, 1))
 		kv_int(&b, &first, "help_row", ctx.help_row)
 		kv_bool(&b, &first, "hover_help", ctx.hover_help)
 		if !first do strings.write_byte(&b, ',')
@@ -745,7 +754,7 @@ render_surface :: proc(
 		bucket = now_ms / i64(client.config.refresh_ms)
 	}
 	fp_b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&fp_b, "%s|%d|%d|%d|%d|%d|%v", zone, width, height, ctx.sidebar_origin, ctx.sidebar_slot, ctx.help_row, ctx.hover_help)
+	fmt.sbprintf(&fp_b, "%s|%d|%d|%d|%d|%d|%d|%v", zone, width, height, ctx.sidebar_origin, ctx.sidebar_slot, max(ctx.sidebar_icon_scale, 1), ctx.help_row, ctx.hover_help)
 	for tab in ctx.sidebar_tabs {
 		fmt.sbprintf(&fp_b, "|%s:%s:%v:%v", tab.name, tab.icon, tab.active, tab.hover)
 	}
@@ -878,6 +887,31 @@ sidebar_layer_clear :: proc(sl: ^Sidebar_Layer, active_tty: bool) {
 	delete(sl.last_hov_content); sl.last_hov_content = ""
 }
 
+format_scaled_sidebar :: proc(
+	items: []Sidebar_Icon_Item,
+	h: int,
+	help_row: int,
+	hover_help: bool,
+	scale: int,
+	allocator := context.temp_allocator,
+) -> string {
+	b := strings.builder_make(allocator)
+	for item in items {
+		if item.active || item.hover do continue
+		if item.row < 0 || item.row + scale > h do continue
+		fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;245;2m\x1b]66;s=%d;%s\x1b\\", item.row + 1, scale, item.icon)
+	}
+	if help_row >= 0 && help_row + scale <= h {
+		if hover_help {
+			fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;15;1m\x1b]66;s=%d;?\x1b\\", help_row + 1, scale)
+		} else {
+			fmt.sbprintf(&b, "\x1b[%d;1H\x1b[0;38;5;245;2m\x1b]66;s=%d;?\x1b\\", help_row + 1, scale)
+		}
+	}
+	strings.write_string(&b, "\x1b[0m")
+	return strings.to_string(b)
+}
+
 sidebar_layer_flush :: proc(
 	sl: ^Sidebar_Layer,
 	active_tty: bool,
@@ -889,11 +923,16 @@ sidebar_layer_flush :: proc(
 	active_icon := "",
 	hover_row := -1,
 	hover_icon := "",
+	items: []Sidebar_Icon_Item = nil,
+	help_row := -1,
+	hover_help := false,
+	icon_scale := 1,
 ) {
 	if !active_tty || !visible || !layer.present || w <= 0 || h <= 0 || !term_has_osc("44200") {
 		sidebar_layer_clear(sl, active_tty)
 		return
 	}
+	scale := clamp(icon_scale, 1, 7)
 	use_uikit := term_has_osc("44600") && layer.role != ""
 	out := strings.builder_make(context.temp_allocator)
 
@@ -946,7 +985,7 @@ sidebar_layer_flush :: proc(
 		}
 	}
 
-	formatted := format_surface_rows(ansi, h, context.temp_allocator)
+	formatted := scale > 1 ? format_scaled_sidebar(items, h, help_row, hover_help, scale, context.temp_allocator) : format_surface_rows(ansi, h, context.temp_allocator)
 	if formatted != sl.last_content {
 		fmt.sbprintf(&out, "\x1b]44200;clear;layer=trek.sidebar\x1b\\\x1b]44201;use;layer=trek.sidebar;own_cursor=1;ba=auto\x1b\\%s\x1b]44201;end\x1b\\", formatted)
 		delete(sl.last_content)
@@ -956,15 +995,15 @@ sidebar_layer_flush :: proc(
 	band_px := layer.active_pad_x if layer.has_active_pad_x else max(layer.pad_x - layer.border_w, 0)
 	band_py := layer.active_pad_y if layer.has_active_pad_y else 4
 
-	if layer.hover_bg != "" && hover_row >= 0 && hover_row < h && hover_row != active_row {
+	if layer.hover_bg != "" && hover_row >= 0 && hover_row + scale <= h && hover_row != active_row {
 		if !sl.hov_active {
 			strings.write_string(&out, "\x1b]44200;alloc;name=trek.sb.hover;z=3;pin=1;sticky=1;quiet=1\x1b\\")
 			sl.hov_active = true
 		}
 		ha := layer.hover_a if layer.has_hover_a else 85
 		hcfg := fmt.aprintf(
-			"layer=trek.sb.hover;z=3;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=1c;panel_bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0",
-			x, y + hover_row, w, layer.hover_bg, ha, band_px, band_py,
+			"layer=trek.sb.hover;z=3;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=%dc;panel_bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0",
+			x, y + hover_row, w, scale, layer.hover_bg, ha, band_px, band_py,
 			allocator = context.temp_allocator,
 		)
 		if hcfg != sl.last_hov_cfg {
@@ -972,7 +1011,12 @@ sidebar_layer_flush :: proc(
 			delete(sl.last_hov_cfg)
 			sl.last_hov_cfg = strings.clone(hcfg, sl.allocator)
 		}
-		hcnt := w >= 3 ? fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m %s \x1b[0m", hover_icon, allocator = context.temp_allocator) : fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m%s\x1b[0m", hover_icon, allocator = context.temp_allocator)
+		hcnt: string
+		if scale > 1 {
+			hcnt = fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m\x1b]66;s=%d;%s\x1b\\\x1b[0m", scale, hover_icon, allocator = context.temp_allocator)
+		} else {
+			hcnt = w >= 3 ? fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m %s \x1b[0m", hover_icon, allocator = context.temp_allocator) : fmt.aprintf("\x1b[1;1H\x1b[0;38;5;15m%s\x1b[0m", hover_icon, allocator = context.temp_allocator)
+		}
 		if hcnt != sl.last_hov_content {
 			fmt.sbprintf(&out, "\x1b]44200;clear;layer=trek.sb.hover\x1b\\\x1b]44201;use;layer=trek.sb.hover;own_cursor=1;ba=auto\x1b\\%s\x1b]44201;end\x1b\\", hcnt)
 			delete(sl.last_hov_content)
@@ -985,7 +1029,7 @@ sidebar_layer_flush :: proc(
 		delete(sl.last_hov_content); sl.last_hov_content = ""
 	}
 
-	if layer.active_bg != "" && active_row >= 0 && active_row < h {
+	if layer.active_bg != "" && active_row >= 0 && active_row + scale <= h {
 		if !sl.act_active {
 			strings.write_string(&out, "\x1b]44200;alloc;name=trek.sb.active;z=4;pin=1;sticky=1;quiet=1\x1b\\")
 			sl.act_active = true
@@ -993,8 +1037,8 @@ sidebar_layer_flush :: proc(
 		aa := layer.active_a if layer.has_active_a else 100
 		afg := layer.active_fg if layer.has_active_fg else 0
 		acfg := fmt.aprintf(
-			"layer=trek.sb.active;z=4;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=1c;panel_bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0",
-			x, y + active_row, w, layer.active_bg, aa, band_px, band_py,
+			"layer=trek.sb.active;z=4;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=%dc;panel_bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0",
+			x, y + active_row, w, scale, layer.active_bg, aa, band_px, band_py,
 			allocator = context.temp_allocator,
 		)
 		if acfg != sl.last_act_cfg {
@@ -1002,7 +1046,12 @@ sidebar_layer_flush :: proc(
 			delete(sl.last_act_cfg)
 			sl.last_act_cfg = strings.clone(acfg, sl.allocator)
 		}
-		acnt := w >= 3 ? fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m %s \x1b[0m", afg, active_icon, allocator = context.temp_allocator) : fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m%s\x1b[0m", afg, active_icon, allocator = context.temp_allocator)
+		acnt: string
+		if scale > 1 {
+			acnt = fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m\x1b]66;s=%d;%s\x1b\\\x1b[0m", afg, scale, active_icon, allocator = context.temp_allocator)
+		} else {
+			acnt = w >= 3 ? fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m %s \x1b[0m", afg, active_icon, allocator = context.temp_allocator) : fmt.aprintf("\x1b[1;1H\x1b[0;38;5;%d;1m%s\x1b[0m", afg, active_icon, allocator = context.temp_allocator)
+		}
 		if acnt != sl.last_act_content {
 			fmt.sbprintf(&out, "\x1b]44200;clear;layer=trek.sb.active\x1b\\\x1b]44201;use;layer=trek.sb.active;own_cursor=1;ba=auto\x1b\\%s\x1b]44201;end\x1b\\", acnt)
 			delete(sl.last_act_content)

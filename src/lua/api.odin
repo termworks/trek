@@ -38,6 +38,11 @@ engine_read_settings :: proc(engine: ^Engine, trek_index: c.int) {
 	engine.settings.align = table_string(engine.state, trek_index, "align", engine.allocator)
 	engine.settings.border = table_bool(engine.state, trek_index, "border", true)
 	engine.settings.preview_shrink = table_int(engine.state, trek_index, "preview_shrink", 0)
+	icon_scale := table_int(engine.state, trek_index, "icon_scale", 0)
+	if icon_scale <= 0 {
+		icon_scale = table_int(engine.state, trek_index, "sidebar_icon_scale", 1)
+	}
+	engine.settings.icon_scale = clamp(icon_scale, 1, 7)
 
 	clua.getfield(engine.state, trek_index, "sparks")
 	if clua.isboolean(engine.state, -1) {

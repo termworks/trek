@@ -6,6 +6,8 @@ local trek = require("trek")
 
 trek.hidden = false
 trek.start_tab = "tree"
+-- Sidebar icon size multiplier (1 = default single-cell, 2 = 2x via Kitty OSC 66).
+-- trek.icon_scale = 1
 
 -- The viewport, when trek should not fill the terminal. Cells or a share of the screen:
 -- `60` is sixty columns, `"50%"` is half of whatever the window is now, which is the

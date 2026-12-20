@@ -455,3 +455,29 @@ test_cube_maps_into_lule_defined_range :: proc(t: ^testing.T) {
 	testing.expect(t, cube(0x70, 0x15, 0x16).index != 17)
 	testing.expect(t, cube(0x4f, 0x5d, 0x95).index != 17)
 }
+
+@(test)
+test_buffer_draw_scaled_icon_emits_osc66 :: proc(t: ^testing.T) {
+	buffer: Buffer
+	buffer_init(&buffer, 6, 4)
+	defer buffer_destroy(&buffer)
+	buffer_draw_scaled_icon(&buffer, 1, 1, "?", 2, PLAIN_STYLE)
+	buffer_set(&buffer, 3, 2, Cell{rune = 'Z', style = PLAIN_STYLE})
+	c0, ok0 := buffer_get(&buffer, 1, 1)
+	c1, _ := buffer_get(&buffer, 2, 1)
+	c2, _ := buffer_get(&buffer, 1, 2)
+	c3, _ := buffer_get(&buffer, 2, 2)
+	testing.expect(t, ok0)
+	testing.expect_value(t, c0.rune, '?')
+	testing.expect_value(t, c0.scale, u8(2))
+	testing.expect(t, !c0.continuation)
+	testing.expect(t, c1.continuation)
+	testing.expect(t, c2.continuation)
+	testing.expect(t, c3.continuation)
+
+	rendered := buffer_render_diff(&buffer)
+	defer delete(rendered)
+	testing.expect(t, strings.contains(rendered, "\x1b]66;s=2;?\x1b\\"))
+	// Row 3 skips the bottom continuation cells (cols 2..3) and repositions to col 4 for 'Z'.
+	testing.expect(t, strings.contains(rendered, "\x1b[3;4H"))
+}
