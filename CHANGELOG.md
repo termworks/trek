@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.21] - 2026-12-22
+
+### <!-- 0 -->⛰️  Features
+
+- Modal select, OSC 72, and glass modals
+
 ## [0.1.20] - 2026-12-20
 
 ### <!-- 1 -->🐛 Bug Fixes
