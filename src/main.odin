@@ -16,7 +16,7 @@ import live "./live"
 import preview "./preview"
 import ui "./ui"
 
-VERSION :: "0.1.20"
+VERSION :: "0.1.21"
 
 Options :: struct {
 	root:      string,
@@ -226,6 +226,7 @@ run_tui :: proc(root: string, options: Options) -> bool {
 		return false
 	}
 	defer tui.terminal_restore(&terminal)
+	tui.terminal_probe_ext_osc(&terminal)
 	previous_assertion := tui.terminal_arm_panic_restore(&terminal)
 	defer tui.terminal_disarm_panic_restore(previous_assertion)
 	_ = tui.terminal_install_signal_handlers()
@@ -267,6 +268,11 @@ run_tui :: proc(root: string, options: Options) -> bool {
 	decor.sidebar_layer_init(&sidebar_layer)
 	defer decor.sidebar_layer_destroy(&sidebar_layer)
 	defer decor.sidebar_layer_clear(&sidebar_layer, terminal.active)
+
+	dialog_layer: decor.Dialog_Layer
+	decor.dialog_layer_init(&dialog_layer)
+	defer decor.dialog_layer_destroy(&dialog_layer)
+	defer decor.dialog_layer_clear(&dialog_layer, terminal.active)
 
 	spark_emitter: sparks.Emitter
 	sparks.emitter_init(&spark_emitter, sparks.detect_enabled(config.settings.sparks_set, config.settings.sparks))
@@ -388,7 +394,7 @@ run_tui :: proc(root: string, options: Options) -> bool {
 		decor.sidebar_layer_flush(
 			&sidebar_layer,
 			terminal.active,
-			shell.sidebar_layer_active && shell.overlay.kind == .None,
+			shell.sidebar_layer_active && (shell.overlay.kind == .None || shell.dialog_layer_active),
 			inner.x,
 			inner.y,
 			ui.shell_activity_width(&shell),
@@ -403,6 +409,17 @@ run_tui :: proc(root: string, options: Options) -> bool {
 			shell.sidebar_help_row,
 			shell.hover_help,
 			shell.sidebar_icon_scale,
+		)
+		decor.dialog_layer_flush(
+			&dialog_layer,
+			terminal.active,
+			shell.dialog_layer_active,
+			inner.x + shell.dialog_rect.x,
+			inner.y + shell.dialog_rect.y,
+			shell.dialog_rect.width,
+			shell.dialog_rect.height,
+			shell.dialog_ansi,
+			shell.dialog_pills[:],
 		)
 		cursor_x, cursor_y, cursor_visible := ui.shell_cursor_position(&shell, content.width, content.height)
 		tui.terminal_cursor(cursor_visible, cursor_x + inner.x, cursor_y + inner.y)
@@ -453,6 +470,7 @@ run_tui :: proc(root: string, options: Options) -> bool {
 				}
 				ui.shell_apply_lua_pending(&shell)
 				if len(config.pending_suspend) > 0 {
+					decor.dialog_layer_clear(&dialog_layer, terminal.active)
 					decor.sidebar_layer_clear(&sidebar_layer, terminal.active)
 					sparks.emit_open(&spark_emitter, ui.shell_selected_screen_y(&shell), sparks.media_kind(row_path, is_dir))
 					sparks.flush(&spark_emitter, terminal.active)
@@ -466,8 +484,16 @@ run_tui :: proc(root: string, options: Options) -> bool {
 				local.y -= inner.y
 				if local.x >= 0 && local.y >= 0 && local.x < content.width && local.y < content.height {
 					ui.shell_mouse(&shell, local, content.width, content.height)
+					drag_paths := ui.shell_take_pending_drag(&shell, context.temp_allocator)
+					if len(drag_paths) > 0 {
+						seq := tui.dnd_encode_drag_paths(drag_paths[:], context.temp_allocator)
+						if len(seq) > 0 do _, _ = os.write_string(os.stdout, seq)
+					}
 				}
 			case .Paste: ui.shell_paste(&shell, event.text)
+			case .Dnd:
+				reply := ui.shell_dnd(&shell, event.text, content.width, content.height, inner.x, inner.y)
+				if len(reply) > 0 do _, _ = os.write_string(os.stdout, reply)
 			}
 		}
 		tui.events_destroy(&events)

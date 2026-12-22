@@ -44,6 +44,18 @@ engine_read_settings :: proc(engine: ^Engine, trek_index: c.int) {
 	}
 	engine.settings.icon_scale = clamp(icon_scale, 1, 7)
 
+	mark_col := table_int(engine.state, trek_index, "mark_color", -1)
+	if mark_col < 0 {
+		mark_col = table_int(engine.state, trek_index, "select_color", -1)
+	}
+	if mark_col >= 0 {
+		engine.settings.mark_color_set = true
+		engine.settings.mark_color = clamp(mark_col, 0, 255)
+	} else {
+		engine.settings.mark_color_set = false
+		engine.settings.mark_color = 237
+	}
+
 	clua.getfield(engine.state, trek_index, "sparks")
 	if clua.isboolean(engine.state, -1) {
 		engine.settings.sparks_set = true

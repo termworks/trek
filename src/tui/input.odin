@@ -61,6 +61,7 @@ Event_Kind :: enum {
 	Key,
 	Mouse,
 	Paste,
+	Dnd,
 }
 
 Event :: struct {
@@ -71,9 +72,10 @@ Event :: struct {
 }
 
 Decoder :: struct {
-	pending: [dynamic]byte,
-	paste:   [dynamic]byte,
-	in_paste: bool,
+	pending:          [dynamic]byte,
+	paste:            [dynamic]byte,
+	in_paste:         bool,
+	in_oversized_osc: bool,
 }
 
 decoder_init :: proc(decoder: ^Decoder, allocator := context.allocator) {
@@ -89,7 +91,7 @@ decoder_destroy :: proc(decoder: ^Decoder) {
 
 events_destroy :: proc(events: ^[dynamic]Event) {
 	for event in events {
-		if event.kind == .Paste {
+		if event.kind == .Paste || event.kind == .Dnd {
 			delete(event.text)
 		}
 	}
@@ -192,6 +194,20 @@ discard_prefix :: proc(bytes: ^[dynamic]byte, count: int) {
 	}
 }
 
+osc_end :: proc(data: []byte) -> (body_end: int, total_end: int, found: bool) {
+	if len(data) < 2 || data[0] != 0x1b || data[1] != ']' do return 0, 0, false
+	limit := min(len(data), 65536)
+	for i := 2; i < limit; i += 1 {
+		if data[i] == 0x07 {
+			return i, i + 1, true
+		}
+		if data[i] == 0x1b && i + 1 < limit && data[i + 1] == '\\' {
+			return i, i + 2, true
+		}
+	}
+	return 0, 0, false
+}
+
 decoder_feed :: proc(decoder: ^Decoder, bytes: []byte, allocator := context.allocator) -> [dynamic]Event {
 	append(&decoder.pending, ..bytes)
 	events := make([dynamic]Event, allocator)
@@ -214,6 +230,46 @@ decoder_feed :: proc(decoder: ^Decoder, bytes: []byte, allocator := context.allo
 		if starts_with_bytes(data, "\x1b[200~") {
 			decoder.in_paste = true
 			discard_prefix(&decoder.pending, len("\x1b[200~"))
+			continue
+		}
+		if decoder.in_oversized_osc {
+			end_idx := -1
+			for i := 0; i < len(data); i += 1 {
+				if data[i] == 0x07 {
+					end_idx = i + 1
+					break
+				}
+				if data[i] == 0x1b && i + 1 < len(data) && data[i + 1] == '\\' {
+					end_idx = i + 2
+					break
+				}
+			}
+			if end_idx < 0 {
+				keep := len(data) > 0 && data[len(data) - 1] == 0x1b
+				clear(&decoder.pending)
+				if keep do append(&decoder.pending, 0x1b)
+				break
+			}
+			decoder.in_oversized_osc = false
+			discard_prefix(&decoder.pending, end_idx)
+			continue
+		}
+		if len(data) >= 2 && data[0] == 0x1b && data[1] == ']' {
+			body_end, total_end, ok := osc_end(data)
+			if !ok {
+				if len(data) >= 65536 {
+					keep := data[len(data) - 1] == 0x1b
+					clear(&decoder.pending)
+					if keep do append(&decoder.pending, 0x1b)
+					decoder.in_oversized_osc = true
+				}
+				break
+			}
+			osc_body := string(data[2:body_end])
+			if strings.has_prefix(osc_body, "72;") {
+				append(&events, Event{kind = .Dnd, text = strings.clone(osc_body[3:], allocator)})
+			}
+			discard_prefix(&decoder.pending, total_end)
 			continue
 		}
 		if data[0] == 0x1b {

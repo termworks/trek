@@ -34,6 +34,8 @@ Settings :: struct {
 	border:         bool,
 	preview_shrink: int,
 	icon_scale:     int,
+	mark_color:     int,
+	mark_color_set: bool,
 	decor:          Decor_Settings,
 	sparks_set:     bool,
 	sparks:         bool,

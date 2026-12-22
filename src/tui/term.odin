@@ -113,7 +113,7 @@ terminal_enter :: proc(terminal: ^Terminal) -> bool {
 		return false
 	}
 	terminal.active = true
-	_, err := os.write_string(os.stdout, "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?2004h")
+	_, err := os.write_string(os.stdout, "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b]72;t=a:o=3;text/uri-list\x1b\\")
 	return err == nil
 }
 
@@ -143,7 +143,7 @@ terminal_restore :: proc(terminal: ^Terminal) {
 	if !terminal.active {
 		return
 	}
-	_, _ = os.write_string(os.stdout, "\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+	_, _ = os.write_string(os.stdout, "\x1b]72;t=A\x1b\\\x1b[0m\x1b[?2004l\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?25h\x1b[?1049l")
 	_ = posix.tcsetattr(posix.STDIN_FILENO, .TCSAFLUSH, &terminal.saved)
 	terminal.active = false
 }
