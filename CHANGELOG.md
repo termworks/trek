@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.23] - 2026-12-22
+
+### <!-- 0 -->⛰️  Features
+
+- Make preview and shell hooks lua-driven
+
 ## [0.1.22] - 2026-12-22
 
 ### <!-- 0 -->⛰️  Features

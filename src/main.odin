@@ -16,7 +16,7 @@ import live "./live"
 import preview "./preview"
 import ui "./ui"
 
-VERSION :: "0.1.22"
+VERSION :: "0.1.23"
 
 Options :: struct {
 	root:      string,
@@ -182,7 +182,7 @@ usage :: proc() {
 	fmt.println("Keys:")
 	fmt.println("  ↑↓ move   Enter open   ← parent/collapse   a explorer mode")
 	fmt.println("  . hidden  r refresh    m menu   1-9 tabs    q quit")
-	fmt.println("  p preview the selected row in a second float (inside hexe)")
+	fmt.println("  p preview the selected row in a companion pane (via trek.preview)")
 }
 
 run_suspended :: proc(config: ^luaconfig.Engine, terminal: ^tui.Terminal, buffer: ^tui.Buffer, emitter: ^sparks.Emitter) -> bool {
@@ -323,10 +323,12 @@ run_tui :: proc(root: string, options: Options) -> bool {
 
 	// Opt-in: a run nobody asks about has no socket at all, which is what makes the
 	// feature safe to leave available by default.
-	// The preview is hexe's to draw. Inert everywhere else, and nothing below has to
-	// ask whether we are inside hexe.
 	viewer: preview.Preview
-	preview.init(&viewer)
+	if backend, has_preview := luaconfig.engine_preview_backend(&config); has_preview {
+		preview.init(&viewer, backend)
+	} else {
+		preview.init(&viewer)
+	}
 	viewer.shrink = options.shrink if options.shrink > 0 else config.settings.preview_shrink
 	defer preview.destroy(&viewer)
 
@@ -360,8 +362,6 @@ run_tui :: proc(root: string, options: Options) -> bool {
 			sel_is_dir := sel_row != nil && sel_row.is_dir
 			sparks.emit_preview_follow(&spark_emitter, ui.shell_selected_screen_y(&shell), sparks.media_kind(viewer.shown, sel_is_dir))
 		}
-		// Scrolling the preview moves hexe's focus there; without this the arrow keys
-		// would be scrolling a file instead of choosing one.
 		preview.keep_focus(&viewer)
 		live.notice(&server, &watch, live_state)
 		live.poll(&server, live_state)
