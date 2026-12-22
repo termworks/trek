@@ -2,11 +2,13 @@ package lua
 
 import "base:runtime"
 import c "core:c/libc"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:thread"
 import "core:time"
 import gitcore "../git"
@@ -369,11 +371,364 @@ host_set_function :: proc(L: ^clua.State, name: cstring, function: clua.CFunctio
 	clua.setfield(L, -2, name)
 }
 
+host_argv_any :: proc(L: ^clua.State, index: c.int, allocator: runtime.Allocator) -> ([dynamic]string, bool) {
+	argv := make([dynamic]string, allocator)
+	if !clua.istable(L, index) do return argv, false
+	table := clua.absindex(L, index)
+	count := min(int(clua.rawlen(L, table)), 64)
+	if count == 0 do return argv, false
+	for arg_index in 1 ..= count {
+		clua.rawgeti(L, table, clua.Integer(arg_index))
+		if clua.type(L, -1) != .STRING {
+			clua.pop(L, 1)
+			for old in argv do delete(old, allocator)
+			clear(&argv)
+			return argv, false
+		}
+		arg := lua_string(L, -1, allocator)
+		clua.pop(L, 1)
+		append(&argv, arg)
+	}
+	return argv, true
+}
+
+// Merge an optional Lua env override table over the current process environment.
+host_merge_env :: proc(L: ^clua.State, opts_index: c.int, allocator: runtime.Allocator) -> []string {
+	if !clua.istable(L, opts_index) do return nil
+	clua.getfield(L, opts_index, "env")
+	defer clua.pop(L, 1)
+	if !clua.istable(L, -1) do return nil
+
+	overrides := make(map[string]struct{ val: string, unset: bool }, 8, allocator)
+	env_table := clua.absindex(L, -1)
+	clua.pushnil(L)
+	for clua.next(L, env_table) != 0 {
+		if clua.type(L, -2) == .STRING {
+			k := lua_string(L, -2, allocator)
+			if clua.type(L, -1) == .STRING {
+				overrides[k] = {val = lua_string(L, -1, allocator), unset = false}
+			} else if clua.type(L, -1) == .BOOLEAN && !bool(clua.toboolean(L, -1)) {
+				overrides[k] = {unset = true}
+			}
+		}
+		clua.pop(L, 1)
+	}
+	if len(overrides) == 0 do return nil
+
+	current, err := os.environ(allocator)
+	if err != nil do return nil
+	out := make([dynamic]string, 0, len(current) + len(overrides), allocator)
+	for entry in current {
+		eq := strings.index_byte(entry, '=')
+		if eq > 0 {
+			if _, replaced := overrides[entry[:eq]]; replaced do continue
+		}
+		append(&out, entry)
+	}
+	for k, ov in overrides {
+		if ov.unset do continue
+		append(&out, fmt.aprintf("%s=%s", k, ov.val, allocator = allocator))
+	}
+	return out[:]
+}
+
+// Run a short synchronous command and return { ok, code, stdout, stderr, timed_out }.
+host_sys_run :: proc "c" (L: ^clua.State) -> c.int {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	engine := engine_from_state(L)
+	argv, valid := host_argv_any(L, 1, context.temp_allocator)
+	if !valid {
+		clua.createtable(L, 0, 5)
+		clua.pushboolean(L, false)
+		clua.setfield(L, -2, "ok")
+		clua.pushinteger(L, -1)
+		clua.setfield(L, -2, "code")
+		clua.pushstring(L, "")
+		clua.setfield(L, -2, "stdout")
+		clua.pushstring(L, "invalid argv")
+		clua.setfield(L, -2, "stderr")
+		clua.pushboolean(L, false)
+		clua.setfield(L, -2, "timed_out")
+		return 1
+	}
+
+	timeout_ms := 2000
+	if clua.istable(L, 2) {
+		clua.getfield(L, 2, "timeout_ms")
+		if clua.isnumber(L, -1) {
+			timeout_ms = clamp(int(clua.tointeger(L, -1)), 50, 5000)
+		}
+		clua.pop(L, 1)
+	}
+	env := host_merge_env(L, 2, context.temp_allocator)
+
+	temp, temp_err := os.make_directory_temp("", "trek-sys-*", context.temp_allocator)
+	if temp_err != nil {
+		clua.createtable(L, 0, 2)
+		clua.pushboolean(L, false)
+		clua.setfield(L, -2, "ok")
+		clua.pushstring(L, "temp dir failed")
+		clua.setfield(L, -2, "stderr")
+		return 1
+	}
+	defer { _ = os.remove_all(temp) }
+
+	stdout_path, _ := filepath.join([]string{temp, "stdout"}, context.temp_allocator)
+	stderr_path, _ := filepath.join([]string{temp, "stderr"}, context.temp_allocator)
+	stdout_file, out_err := os.open(stdout_path, {.Write, .Create, .Trunc, .Inheritable})
+	stderr_file, err_err := os.open(stderr_path, {.Write, .Create, .Trunc, .Inheritable})
+	null, null_err := os.open("/dev/null", os.O_RDWR)
+	if out_err != nil || err_err != nil || null_err != nil {
+		if out_err == nil do os.close(stdout_file)
+		if err_err == nil do os.close(stderr_file)
+		if null_err == nil do os.close(null)
+		clua.createtable(L, 0, 2)
+		clua.pushboolean(L, false)
+		clua.setfield(L, -2, "ok")
+		clua.pushstring(L, "pipe open failed")
+		clua.setfield(L, -2, "stderr")
+		return 1
+	}
+
+	sync.mutex_lock(&engine.process_mutex)
+	proc_handle, start_err := os.process_start(os.Process_Desc{
+		working_dir = engine.root,
+		command     = argv[:],
+		env         = env,
+		stdin       = null,
+		stdout      = stdout_file,
+		stderr      = stderr_file,
+	})
+	sync.mutex_unlock(&engine.process_mutex)
+	os.close(null)
+	if start_err != nil {
+		os.close(stdout_file)
+		os.close(stderr_file)
+		clua.createtable(L, 0, 5)
+		clua.pushboolean(L, false)
+		clua.setfield(L, -2, "ok")
+		clua.pushinteger(L, -1)
+		clua.setfield(L, -2, "code")
+		clua.pushstring(L, "")
+		clua.setfield(L, -2, "stdout")
+		clua.pushstring(L, "spawn failed")
+		clua.setfield(L, -2, "stderr")
+		clua.pushboolean(L, false)
+		clua.setfield(L, -2, "timed_out")
+		return 1
+	}
+
+	state, wait_err := os.process_wait(proc_handle, time.Duration(timeout_ms) * time.Millisecond)
+	timed_out := false
+	if wait_err != nil && !state.exited {
+		timed_out = true
+		_ = os.process_kill(proc_handle)
+		state, _ = os.process_wait(proc_handle)
+	}
+	os.close(stdout_file)
+	os.close(stderr_file)
+
+	stdout_bytes := read_capped(stdout_path, context.temp_allocator)
+	stderr_bytes := read_capped(stderr_path, context.temp_allocator)
+	ok := state.exited && state.success && state.exit_code == 0 && !timed_out
+
+	clua.createtable(L, 0, 5)
+	clua.pushboolean(L, b32(ok))
+	clua.setfield(L, -2, "ok")
+	clua.pushinteger(L, clua.Integer(state.exit_code))
+	clua.setfield(L, -2, "code")
+	push_string(L, string(stdout_bytes))
+	clua.setfield(L, -2, "stdout")
+	push_string(L, string(stderr_bytes))
+	clua.setfield(L, -2, "stderr")
+	clua.pushboolean(L, b32(timed_out))
+	clua.setfield(L, -2, "timed_out")
+	return 1
+}
+
+// Start a detached process with /dev/null stdio and optional env overrides.
+host_sys_spawn :: proc "c" (L: ^clua.State) -> c.int {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	engine := engine_from_state(L)
+	argv, valid := host_argv_any(L, 1, context.temp_allocator)
+	if !valid {
+		clua.pushboolean(L, false)
+		return 1
+	}
+	env := host_merge_env(L, 2, context.temp_allocator)
+	null, null_err := os.open("/dev/null", os.O_RDWR)
+	if null_err != nil {
+		clua.pushboolean(L, false)
+		return 1
+	}
+	defer os.close(null)
+
+	sync.mutex_lock(&engine.process_mutex)
+	_, start_err := os.process_start(os.Process_Desc{
+		working_dir = engine.root,
+		command     = argv[:],
+		env         = env,
+		stdin       = null,
+		stdout      = null,
+		stderr      = null,
+	})
+	sync.mutex_unlock(&engine.process_mutex)
+	clua.pushboolean(L, b32(start_err == nil))
+	return 1
+}
+
+// Push a decoded JSON value onto the Lua stack.
+push_json_value :: proc(L: ^clua.State, value: json.Value, depth := 0) {
+	if depth > 24 {
+		clua.pushnil(L)
+		return
+	}
+	switch v in value {
+	case json.Null:
+		clua.pushnil(L)
+	case json.Boolean:
+		clua.pushboolean(L, b32(v))
+	case json.Integer:
+		clua.pushinteger(L, clua.Integer(v))
+	case json.Float:
+		clua.pushnumber(L, clua.Number(v))
+	case json.String:
+		push_string(L, string(v))
+	case json.Array:
+		clua.createtable(L, c.int(len(v)), 0)
+		for item, i in v {
+			push_json_value(L, item, depth + 1)
+			clua.rawseti(L, -2, clua.Integer(i + 1))
+		}
+	case json.Object:
+		clua.createtable(L, 0, c.int(len(v)))
+		for k, item in v {
+			push_string(L, k)
+			push_json_value(L, item, depth + 1)
+			clua.settable(L, -3)
+		}
+	}
+}
+
+// Open a Unix stream socket with send/recv timeouts and write a 4-byte length-prefixed frame.
+unix_connect_and_send :: proc(sock_path, payload: string, timeout_ms: int) -> (posix.FD, bool) {
+	fd := posix.socket(.UNIX, .STREAM)
+	if fd < 0 do return -1, false
+
+	tv := posix.timeval {
+		tv_sec  = posix.time_t(timeout_ms / 1000),
+		tv_usec = posix.suseconds_t((timeout_ms % 1000) * 1000),
+	}
+	_ = posix.setsockopt(fd, posix.SOL_SOCKET, .RCVTIMEO, &tv, size_of(tv))
+	_ = posix.setsockopt(fd, posix.SOL_SOCKET, .SNDTIMEO, &tv, size_of(tv))
+
+	address: posix.sockaddr_un
+	address.sun_family = .UNIX
+	path_bytes := transmute([]byte)sock_path
+	if len(path_bytes) >= len(address.sun_path) {
+		posix.close(fd)
+		return -1, false
+	}
+	for b, idx in path_bytes do address.sun_path[idx] = c.char(b)
+	if posix.connect(fd, cast(^posix.sockaddr)&address, posix.socklen_t(size_of(posix.sockaddr_un))) != .OK {
+		posix.close(fd)
+		return -1, false
+	}
+
+	header := [4]byte{
+		byte(len(payload) >> 24),
+		byte(len(payload) >> 16),
+		byte(len(payload) >> 8),
+		byte(len(payload)),
+	}
+	if posix.send(fd, raw_data(header[:]), 4, {}) != 4 ||
+	   posix.send(fd, raw_data(payload), uint(len(payload)), {}) != int(len(payload)) {
+		posix.close(fd)
+		return -1, false
+	}
+	return fd, true
+}
+
+// Send a 4-byte length-prefixed JSON frame over a Unix stream socket without waiting for a reply.
+host_sys_unix_send :: proc "c" (L: ^clua.State) -> c.int {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	sock_path := host_argument(L, 1)
+	payload := host_argument(L, 2)
+	if sock_path == "" || payload == "" {
+		clua.pushboolean(L, false)
+		return 1
+	}
+	timeout_ms := 100
+	if clua.isnumber(L, 3) {
+		timeout_ms = clamp(int(clua.tointeger(L, 3)), 20, 2000)
+	}
+	fd, ok := unix_connect_and_send(sock_path, payload, timeout_ms)
+	if ok do posix.close(fd)
+	clua.pushboolean(L, b32(ok))
+	return 1
+}
+
+// Send a 4-byte length-prefixed JSON frame over a Unix stream socket and decode the reply.
+host_sys_unix_rpc :: proc "c" (L: ^clua.State) -> c.int {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	sock_path := host_argument(L, 1)
+	payload := host_argument(L, 2)
+	if sock_path == "" || payload == "" {
+		clua.pushnil(L)
+		return 1
+	}
+	timeout_ms := 500
+	if clua.isnumber(L, 3) {
+		timeout_ms = clamp(int(clua.tointeger(L, 3)), 50, 5000)
+	}
+
+	fd, ok := unix_connect_and_send(sock_path, payload, timeout_ms)
+	if !ok {
+		clua.pushnil(L)
+		return 1
+	}
+	defer posix.close(fd)
+
+	reply_header: [4]byte
+	if posix.recv(fd, raw_data(reply_header[:]), 4, {}) != 4 {
+		clua.pushnil(L)
+		return 1
+	}
+	length := int(reply_header[0]) << 24 | int(reply_header[1]) << 16 | int(reply_header[2]) << 8 | int(reply_header[3])
+	if length <= 0 || length > 1024 * 1024 {
+		clua.pushnil(L)
+		return 1
+	}
+
+	body := make([]byte, length, context.temp_allocator)
+	read := 0
+	for read < length {
+		count := posix.recv(fd, raw_data(body[read:]), uint(length - read), {})
+		if count <= 0 {
+			clua.pushnil(L)
+			return 1
+		}
+		read += count
+	}
+
+	parsed, err := json.parse(body, allocator = context.temp_allocator)
+	if err != nil {
+		clua.pushnil(L)
+		return 1
+	}
+	push_json_value(L, parsed)
+	return 1
+}
+
 engine_register_host :: proc(engine: ^Engine) {
 	L := engine.state
 	clua.pushlightuserdata(L, rawptr(engine))
 	clua.setfield(L, clua.REGISTRYINDEX, "__trek_engine")
-	clua.createtable(L, 0, 11)
+	clua.createtable(L, 0, 15)
 	when ODIN_OS == .Linux {
 		clua.pushstring(L, "linux")
 	} else when ODIN_OS == .Darwin {
@@ -394,5 +749,9 @@ engine_register_host :: proc(engine: ^Engine) {
 	host_set_function(L, "reveal", host_reveal)
 	host_set_function(L, "stage", host_stage)
 	host_set_function(L, "suspend", host_suspend)
+	host_set_function(L, "sys_run", host_sys_run)
+	host_set_function(L, "sys_spawn", host_sys_spawn)
+	host_set_function(L, "sys_unix_rpc", host_sys_unix_rpc)
+	host_set_function(L, "sys_unix_send", host_sys_unix_send)
 	clua.setglobal(L, "__trek_host")
 }

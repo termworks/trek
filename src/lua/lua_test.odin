@@ -5,6 +5,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import preview "../preview"
 import tui "../tui"
 
 lua_test_root :: proc(t: ^testing.T) -> string {
@@ -324,4 +325,103 @@ test_icon_scale_setting_defaults_and_clamps :: proc(t: ^testing.T) {
 	testing.expect(t, run_source(&engine, `local trek = require("trek"); trek.icon_scale = 0`, "scale_lo"))
 	testing.expect(t, engine_read_api(&engine))
 	testing.expect_value(t, engine.settings.icon_scale, 1)
+}
+
+@(test)
+test_sys_run_and_lua_preview_providers :: proc(t: ^testing.T) {
+	root := lua_test_root(t)
+	defer { _ = os.remove_all(root); delete(root) }
+
+	// 1. Floating provider: geometry, split, open, move, focus, close(handle), restore.
+	engine: Engine
+	testing.expect(t, engine_init(&engine, root), engine.error)
+	defer engine_destroy(&engine)
+	floating_src := `
+local trek = require("trek")
+local res = trek.sys.run({"sh", "-c", "printf '%s' \"$TREK_ENV_TEST\""}, { env = { TREK_ENV_TEST = "ok42" } })
+assert(res.ok and res.stdout == "ok42", "sys.run failed: " .. tostring(res.stderr))
+
+_G._state = { x = 50, y = 50, width = 40, height = 70, id = "p1", focused = false, focus_n = 0, closed = nil, opened_w = 0 }
+trek.preview = {
+  geometry = function()
+    return { x = _G._state.x, y = _G._state.y, width = _G._state.width, height = _G._state.height, id = _G._state.id }
+  end,
+  open = function(p)
+    assert(p.rect ~= nil and p.command ~= "", "missing float rect or command")
+    _G._state.opened_w = p.rect.width
+    return "float-handle-7"
+  end,
+  move = function(rect)
+    _G._state.x = rect.x
+    _G._state.width = rect.width
+  end,
+  focus = function()
+    _G._state.focus_n = _G._state.focus_n + 1
+    _G._state.focused = true
+  end,
+  focused = function()
+    return _G._state.focused
+  end,
+  close = function(handle)
+    _G._state.closed = handle
+  end,
+}
+`
+	testing.expect(t, run_source(&engine, floating_src, "@floating.lua"), engine.error)
+	backend, has_backend := engine_preview_backend(&engine)
+	testing.expect(t, has_backend)
+	testing.expect(t, backend.has_geometry && backend.has_move && backend.has_focus && backend.has_focused && backend.has_close)
+
+	viewer: preview.Preview
+	preview.init(&viewer, backend)
+	viewer.shrink = 40
+	defer preview.destroy(&viewer)
+
+	testing.expect_value(t, preview.toggle(&viewer), "preview on")
+	testing.expect(t, preview.active(&viewer))
+	testing.expect_value(t, preview.toggle(&viewer), "preview off")
+	testing.expect(t, !preview.active(&viewer))
+	testing.expect(t, run_source(&engine, `
+assert(_G._state.opened_w == 76, "expected 76 got " .. tostring(_G._state.opened_w))
+assert(_G._state.x == 50 and _G._state.width == 40, "expected restored rect")
+assert(_G._state.closed == "float-handle-7", "expected handle in close")
+assert(_G._state.focus_n == 2, "expected 2 focus calls")
+`, "@assert_floating.lua"), engine.error)
+
+	// 2. Tiled provider (tmux-style): no geometry/move, returns pane id handle, passes shrink width.
+	engine2: Engine
+	testing.expect(t, engine_init(&engine2, root), engine2.error)
+	defer engine_destroy(&engine2)
+	tiled_src := `
+local trek = require("trek")
+_G._tiled = { opened = nil, closed = nil, width = 0 }
+trek.preview = {
+  open = function(p)
+    assert(p.rect == nil, "tiled provider should not receive float rect")
+    _G._tiled.width = p.width
+    _G._tiled.opened = p.command
+    return "%42"
+  end,
+  close = function(pane_id)
+    _G._tiled.closed = pane_id
+  end,
+}
+`
+	testing.expect(t, run_source(&engine2, tiled_src, "@tiled.lua"), engine2.error)
+	backend2, has_backend2 := engine_preview_backend(&engine2)
+	testing.expect(t, has_backend2)
+	testing.expect(t, !backend2.has_geometry && !backend2.has_move && backend2.has_close)
+
+	viewer2: preview.Preview
+	preview.init(&viewer2, backend2)
+	viewer2.shrink = 35
+	defer preview.destroy(&viewer2)
+
+	testing.expect_value(t, preview.toggle(&viewer2), "preview on")
+	testing.expect_value(t, preview.toggle(&viewer2), "preview off")
+	testing.expect(t, run_source(&engine2, `
+assert(_G._tiled.width == 35, "expected width 35")
+assert(_G._tiled.opened ~= nil and _G._tiled.opened:find("preview%-"), "expected preview command")
+assert(_G._tiled.closed == "%42", "expected tmux pane handle")
+`, "@assert_tiled.lua"), engine2.error)
 }

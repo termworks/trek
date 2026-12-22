@@ -63,9 +63,10 @@ Engine :: struct {
 	pending_suspend: [dynamic]string,
 	execs:          [dynamic]^Exec_Entry,
 	process_mutex:  sync.Mutex,
-	exec_generation: u64,
-	seen_generation: u64,
-	allocator:      runtime.Allocator,
+	exec_generation:    u64,
+	seen_generation:    u64,
+	preview_handle_ref: c.int,
+	allocator:          runtime.Allocator,
 }
 
 lua_string :: proc(L: ^clua.State, index: c.int, allocator := context.allocator) -> string {
@@ -217,6 +218,7 @@ state_dir :: proc(allocator := context.allocator) -> string {
 
 engine_init :: proc(engine: ^Engine, root: string, allocator := context.allocator) -> bool {
 	engine.allocator = allocator
+	engine.preview_handle_ref = clua.REFNIL
 	engine.root = strings.clone(root, allocator)
 	engine.tabs = make([dynamic]Tab_Def, allocator)
 	engine.execs = make([dynamic]^Exec_Entry, allocator)
@@ -273,7 +275,13 @@ tab_def_destroy :: proc(tab: ^Tab_Def) {
 }
 
 engine_destroy :: proc(engine: ^Engine) {
-	if engine.state != nil do clua.close(engine.state)
+	if engine.state != nil {
+		if engine.preview_handle_ref != clua.REFNIL {
+			clua.L_unref(engine.state, clua.REGISTRYINDEX, engine.preview_handle_ref)
+			engine.preview_handle_ref = clua.REFNIL
+		}
+		clua.close(engine.state)
+	}
 	for &tab in engine.tabs do tab_def_destroy(&tab)
 	for entry in engine.execs do exec_entry_destroy(entry)
 	delete(engine.tabs)

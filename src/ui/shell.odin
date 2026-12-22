@@ -1872,7 +1872,7 @@ SHELL_HELP_COMMON := []string{
 	"Act",
 	"  ⏎          open, or toggle a folder",
 	"  m          menu for the selected row",
-	"  p          preview beside this pane (hexe)",
+	"  p          preview beside this pane",
 	"  ?          this list",
 	"  q          quit",
 }

@@ -35,10 +35,10 @@ Overlay_Result :: struct {
 	entry_id: string,
 }
 
-HEXE_CONFIRM_HINT :: "←/→/Tab toggle · Enter confirm · y/n · Esc cancel"
-HEXE_INPUT_HINT :: "Enter confirm · Ctrl+U clear · Esc cancel"
-HEXE_MENU_HINT :: "↑↓/jk move · Enter select · Esc cancel"
-HEXE_HELP_HINT :: "Esc / ? / q close"
+DIALOG_CONFIRM_HINT :: "←/→/Tab toggle · Enter confirm · y/n · Esc cancel"
+DIALOG_INPUT_HINT :: "Enter confirm · Ctrl+U clear · Esc cancel"
+DIALOG_MENU_HINT :: "↑↓/jk move · Enter select · Esc cancel"
+DIALOG_HELP_HINT :: "Esc / ? / q close"
 
 GLASS_FG :: tui.Color{kind = .Default}
 GLASS_MUTED_FG :: tui.Color{kind = .Indexed, index = 8}
@@ -187,14 +187,14 @@ overlay_rect :: proc(overlay: ^Overlay, width, height: int) -> tui.Rect {
 	switch overlay.kind {
 	case .Confirm:
 		msg_w := tui.text_width(overlay.title)
-		hint_w := tui.text_width(HEXE_CONFIRM_HINT)
+		hint_w := tui.text_width(DIALOG_CONFIRM_HINT)
 		btns_w := len("Yes") + len("No") + 14
 		content_w := max(max(msg_w, hint_w), btns_w)
 		panel_w = min(max(content_w + OVERLAY_PAD * 2 + 2, min(36, max_w)), max_w)
 		panel_h = min(7, max_h)
 	case .Prompt:
 		title_w := tui.text_width(overlay.title) + 8
-		hint_w := tui.text_width(HEXE_INPUT_HINT)
+		hint_w := tui.text_width(DIALOG_INPUT_HINT)
 		content_w := max(max(title_w, hint_w), 38)
 		panel_w = min(content_w + OVERLAY_PAD * 2 + 2, max_w)
 		panel_h = min(7, max_h)
@@ -204,7 +204,7 @@ overlay_rect :: proc(overlay: ^Overlay, width, height: int) -> tui.Rect {
 			max_row_w = max(max_row_w, 4 + tui.text_width(entry.label))
 		}
 		title_w := tui.text_width(overlay.title) + 14
-		hint_w := tui.text_width(HEXE_MENU_HINT)
+		hint_w := tui.text_width(DIALOG_MENU_HINT)
 		content_w := max(max(max_row_w, title_w), hint_w)
 		panel_w = min(max(content_w + 4, min(44, max_w)), max_w)
 		list_rows := max(len(overlay.entries), 1)
@@ -212,7 +212,7 @@ overlay_rect :: proc(overlay: ^Overlay, width, height: int) -> tui.Rect {
 	case .Help:
 		widest := tui.text_width(overlay.title) + 10
 		for line in overlay.help do widest = max(widest, tui.text_width(line))
-		widest = max(widest, tui.text_width(HEXE_HELP_HINT))
+		widest = max(widest, tui.text_width(DIALOG_HELP_HINT))
 		panel_w = min(max(widest + OVERLAY_PAD * 2 + 2, min(44, max_w)), max_w)
 		panel_h = min(len(overlay.help) + 4, max_h)
 	case .None:
@@ -401,7 +401,7 @@ overlay_render_into :: proc(
 			hint_y := rect.y + rect.height - 2
 			if hint_y > btns_y + 1 {
 				overlay_draw_rule(buffer, rect, hint_y - 1, glass, border_fg, bg)
-				h := tui.truncate_text(HEXE_CONFIRM_HINT, max(inner_w - 2, 1))
+				h := tui.truncate_text(DIALOG_CONFIRM_HINT, max(inner_w - 2, 1))
 				defer delete(h)
 				hx := inner_x + max((inner_w - tui.text_width(h)) / 2, 0)
 				tui.buffer_draw_text(buffer, hx, hint_y, h, hint_style, inner_w)
@@ -442,7 +442,7 @@ overlay_render_into :: proc(
 			hint_y := rect.y + rect.height - 2
 			if hint_y > input_y + 1 {
 				overlay_draw_rule(buffer, rect, hint_y - 1, glass, border_fg, bg)
-				h := tui.truncate_text(HEXE_INPUT_HINT, max(inner_w - 2, 1))
+				h := tui.truncate_text(DIALOG_INPUT_HINT, max(inner_w - 2, 1))
 				defer delete(h)
 				hx := inner_x + max((inner_w - tui.text_width(h)) / 2, 0)
 				tui.buffer_draw_text(buffer, hx, hint_y, h, hint_style, inner_w)
@@ -488,7 +488,7 @@ overlay_render_into :: proc(
 			hint_y := rect.y + rect.height - 2
 			if hint_y > rect.y + 1 {
 				overlay_draw_rule(buffer, rect, hint_y - 1, glass, border_fg, bg)
-				h := tui.truncate_text(HEXE_MENU_HINT, max(inner_w - 2, 1))
+				h := tui.truncate_text(DIALOG_MENU_HINT, max(inner_w - 2, 1))
 				defer delete(h)
 				tui.buffer_draw_text(buffer, row_x, hint_y, h, hint_style, row_w)
 			}
@@ -514,7 +514,7 @@ overlay_render_into :: proc(
 			hint_y := rect.y + rect.height - 2
 			if hint_y > rect.y + 1 {
 				overlay_draw_rule(buffer, rect, hint_y - 1, glass, border_fg, bg)
-				h := tui.truncate_text(HEXE_HELP_HINT, max(inner_w - 2, 1))
+				h := tui.truncate_text(DIALOG_HELP_HINT, max(inner_w - 2, 1))
 				defer delete(h)
 				hx := inner_x + max((inner_w - tui.text_width(h)) / 2, 0)
 				tui.buffer_draw_text(buffer, hx, hint_y, h, hint_style, inner_w)

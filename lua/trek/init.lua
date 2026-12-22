@@ -1,10 +1,17 @@
 package.preload["trek"] = function()
   local nodes = require("trek.nodes")
+  local host = _G.__trek_host or {}
   local trek = {
     keys = {},
     menu = {},
     on = {},
     decor = {},
+    sys = {
+      run = host.sys_run,
+      spawn = host.sys_spawn,
+      unix_rpc = host.sys_unix_rpc,
+      unix_send = host.sys_unix_send,
+    },
     _handlers = {open = {}, root = {}},
     _tabs = {},
     _tab_order = {},

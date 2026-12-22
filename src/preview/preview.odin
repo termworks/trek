@@ -1,51 +1,55 @@
 package preview
 
-// A preview trek does not draw.
-//
-// trek knows what is selected; hexe knows how to put a second float beside this one.
-// So trek says the path and hexe renders it -- `bat` for a file, `eza` for a directory,
-// `chafa` for a picture -- and trek never learns what any of those is. Outside hexe nothing here runs and
-// nothing else in trek has to check.
-//
-// The channel is a fifo trek holds open for writing. That choice does the cleanup: the
-// reader sees EOF the moment trek's descriptor closes, so the preview float dies with
-// trek whether trek exited or crashed, and there is no float to orphan and no pid to
-// remember.
+// Multiplexer-neutral file preview over a FIFO-fed reader process.
 
 import "base:runtime"
-import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
-import c "core:c"
 import "core:sys/posix"
 
-// Everything here is a percentage of the hexe window, and `x` is an ANCHOR inside the
-// space the float does not fill: 0 is flush left, 100 flush right, 50 centred. A float
-// of width W therefore has its left edge at `(100 - W) * x / 100`, not at `x` and not
-// at `x - W/2`.
-//
-// That is worth stating because both simpler readings look right in the numbers and
-// are wrong on screen. Read as centres, trek at `x=15 w=30` and a preview at `x=65
-// w=70` compute as adjacent; measured in cells on a 135-column window they are
-// [16,52) and [28,118), which is twenty-four columns of one drawn over the other.
-
-// Where trek asks to stand once a preview is beside it: the left band.
+// Default explorer width percent when splitting a float.
 TREK_WIDTH :: 30
-// Narrower than this and a preview is not worth the room it takes.
+// Minimum preview width percent.
 MIN_PREVIEW :: 20
-// How often to ask hexe who holds the cursor, in milliseconds. Slower than the input
-// loop: nothing can steal focus without the user acting first.
+// Focus poll interval in milliseconds.
 FOCUS_INTERVAL :: 250
 
-// A float's place, in percent, with `x`/`y` the centre.
+// Float geometry in window percentages, with x/y as 0..100 free-space anchors.
 Rect :: struct {
 	x, y, width, height: int,
-	// hexe's name for this pane. Only the record read from `pane` carries one.
-	uuid:                string,
+	id:                  string,
 	known:               bool,
+}
+
+// Parameters passed to a preview backend's open callback.
+Open_Request :: struct {
+	command:  string,
+	fifo:     string,
+	script:   string,
+	title:    string,
+	shrink:   int,
+	width:    int,
+	rect:     Rect,
+	has_rect: bool,
+}
+
+// Host multiplexer callbacks driving preview placement and lifecycle.
+Backend :: struct {
+	userdata:     rawptr,
+	has_geometry: bool,
+	has_move:     bool,
+	has_focus:    bool,
+	has_focused:  bool,
+	has_close:    bool,
+	geometry:     proc(ud: rawptr, allocator: runtime.Allocator) -> (Rect, string),
+	open:         proc(ud: rawptr, req: Open_Request) -> (bool, string),
+	move:         proc(ud: rawptr, rect: Rect),
+	focus:        proc(ud: rawptr),
+	focused:      proc(ud: rawptr) -> bool,
+	close:        proc(ud: rawptr),
 }
 
 left_edge :: proc(rect: Rect) -> int {
@@ -92,35 +96,27 @@ split :: proc(trek: Rect, shrink := 0) -> (explorer, preview: Rect, ok: bool) {
 }
 
 Preview :: struct {
-	// Inside hexe, with a pane socket to talk to. False everywhere else, and every
-	// entry point returns immediately.
 	available:   bool,
-	// Percent of its own width the explorer gives up while a preview is beside it.
 	shrink:      int,
 	checked:     time.Time,
 	active:      bool,
-	socket_path: string,
+	opened:      bool,
+	moved:       bool,
+	backend:     Backend,
 	fifo_path:   string,
 	script_path: string,
-	// Held open for writing for as long as the preview is up: it is what keeps the
-	// reader from seeing EOF, and closing it is how the float is dismissed.
 	fifo:        posix.FD,
 	saved:       Rect,
-	// The last path handed over, so a redraw that did not move the cursor costs nothing.
 	shown:       string,
+	status_msg:  string,
 	allocator:   runtime.Allocator,
 }
 
-init :: proc(state: ^Preview, allocator := context.allocator) {
+init :: proc(state: ^Preview, backend: Backend = {}, allocator := context.allocator) {
 	state.allocator = allocator
 	state.fifo = -1
-	socket := os.get_env("HEXE_PANE_API_SOCKET", allocator)
-	if socket == "" {
-		delete(socket, allocator)
-		return
-	}
-	state.socket_path = socket
-	state.available = true
+	state.backend = backend
+	state.available = backend.open != nil
 }
 
 available :: proc(state: ^Preview) -> bool {
@@ -133,166 +129,30 @@ active :: proc(state: ^Preview) -> bool {
 
 destroy :: proc(state: ^Preview) {
 	close(state)
-	delete(state.socket_path, state.allocator)
 	delete(state.shown, state.allocator)
+	delete(state.status_msg, state.allocator)
+	delete(state.saved.id, state.allocator)
 	state^ = {}
 }
 
-// ---------------------------------------------------------------- hexe, over the socket
-
-// One request, one reply, one connection. A preview asks hexe about four things in a
-// whole session, so holding a connection open would be book-keeping for nothing.
-call :: proc(state: ^Preview, request: string, allocator := context.temp_allocator) -> (string, bool) {
-	fd := posix.socket(.UNIX, .STREAM)
-	if fd < 0 do return "", false
-	defer posix.close(fd)
-
-	address: posix.sockaddr_un
-	address.sun_family = .UNIX
-	bytes := transmute([]byte)state.socket_path
-	if len(bytes) >= len(address.sun_path) do return "", false
-	for b, index in bytes do address.sun_path[index] = c.char(b)
-	if posix.connect(fd, cast(^posix.sockaddr)&address, posix.socklen_t(size_of(posix.sockaddr_un))) != .OK {
-		return "", false
-	}
-
-	header := [4]byte{
-		byte(len(request) >> 24),
-		byte(len(request) >> 16),
-		byte(len(request) >> 8),
-		byte(len(request)),
-	}
-	if posix.send(fd, raw_data(header[:]), 4, {}) != 4 do return "", false
-	if posix.send(fd, raw_data(request), uint(len(request)), {}) != int(len(request)) do return "", false
-
-	reply_header: [4]byte
-	if posix.recv(fd, raw_data(reply_header[:]), 4, {}) != 4 do return "", false
-	length := int(reply_header[0]) << 24 | int(reply_header[1]) << 16 | int(reply_header[2]) << 8 | int(reply_header[3])
-	if length <= 0 || length > 1024 * 1024 do return "", false
-
-	body := make([]byte, length, allocator)
-	read := 0
-	for read < length {
-		count := posix.recv(fd, raw_data(body[read:]), uint(length - read), {})
-		if count <= 0 do return "", false
-		read += count
-	}
-	return string(body), true
+set_status :: proc(state: ^Preview, msg: string) -> string {
+	delete(state.status_msg, state.allocator)
+	state.status_msg = strings.clone(msg, state.allocator)
+	return state.status_msg
 }
 
-// Where this float is, asked of hexe.
-//
-// `pane` rather than `geometry`, because `pane` is answerable on a pane's own socket
-// in every hexe that has one, while `geometry` there is newer. Reading has to work on
-// the old one too: it is what the no-overlap guarantee is computed from.
-self :: proc(state: ^Preview) -> Rect {
-	body, ok := call(state, `{"call":"pane"}`)
-	if !ok do return {}
-	return parse_self(body)
-}
-
-// hexe answers `{"ok":true,"n":1,"result":[{...}]}` -- a *list* of return values, so
-// the record is inside `result`, not `result` itself. Anything else, including a
-// refusal, reads as "not known" and the preview declines rather than guessing.
-parse_self :: proc(body: string) -> Rect {
-	parsed, err := json.parse_string(body, allocator = context.temp_allocator)
-	if err != nil do return {}
-	root, is_object := parsed.(json.Object)
-	if !is_object do return {}
-	if truth, found := root["ok"].(json.Boolean); !found || !truth do return {}
-	results, has_result := root["result"].(json.Array)
-	if !has_result || len(results) == 0 do return {}
-	record, is_record := results[0].(json.Object)
-	if !is_record do return {}
-	// A tiled pane has no percentage geometry: the layout owns its rect, so there is
-	// no band beside it to put anything in.
-	if floating, found := record["is_float"].(json.Boolean); !found || !floating do return {}
-
-	field :: proc(record: json.Object, name: string) -> int {
-		#partial switch value in record[name] {
-		case json.Integer: return int(value)
-		case json.Float: return int(value)
-		}
-		return 0
-	}
-	uuid := ""
-	if text, is_text := record["uuid"].(json.String); is_text do uuid = string(text)
-	return Rect {
-		uuid = uuid,
-		x = field(record, "pos_x_pct"),
-		y = field(record, "pos_y_pct"),
-		width = field(record, "width_pct"),
-		height = field(record, "height_pct"),
-		known = true,
-	}
-}
-
-// Move this float. A hexe that does not serve `geometry` on a pane's socket refuses
-// this by name, which is not an error worth reporting: the preview then goes beside
-// trek wherever trek actually is, which is why the caller re-reads afterwards.
-move :: proc(state: ^Preview, rect: Rect) {
-	request := fmt.aprintf(
-		`{{"call":"geometry","arg":{{"x":%d,"width":%d}}}}`,
-		rect.x,
-		rect.width,
-		allocator = context.temp_allocator,
-	)
-	_, _ = call(state, request)
-}
-
-// Ask for the cursor back. Opening a float takes focus, and the explorer is what the
-// keys are for -- a preview nobody can navigate away from is worse than no preview.
-focus :: proc(state: ^Preview) {
-	_, _ = call(state, `{"call":"focus"}`)
-}
-
-// Whether hexe says the cursor is here.
-holds_focus :: proc(state: ^Preview) -> bool {
-	body, ok := call(state, `{"call":"pane"}`)
-	if !ok do return true
-	parsed, err := json.parse_string(body, allocator = context.temp_allocator)
-	if err != nil do return true
-	root := parsed.(json.Object) or_else nil
-	if root == nil do return true
-	results, has_result := root["result"].(json.Array)
-	if !has_result || len(results) == 0 do return true
-	record, is_record := results[0].(json.Object)
-	if !is_record do return true
-	held, found := record["focused"].(json.Boolean)
-	if !found do return true
-	return bool(held)
-}
-
-// Take the cursor back if something else has it.
-//
-// Scrolling the preview -- or clicking it -- moves hexe's focus there, and from that
-// moment the arrow keys are scrolling a file instead of choosing one: the explorer
-// looks stuck on whatever was open. Since trek wakes every tick anyway, it can notice
-// and take the cursor back without the user having to know which pane holds it.
-//
-// Asked at a slower rate than the loop runs, because this is two round trips and the
-// answer cannot change without the user having done something first.
+// Reclaim focus from the preview pane when the backend supports focus polling.
 keep_focus :: proc(state: ^Preview) {
-	if !state.active do return
+	if !state.active || !state.backend.has_focused || !state.backend.has_focus do return
 	now := time.now()
 	if time.duration_milliseconds(time.diff(state.checked, now)) < FOCUS_INTERVAL do return
 	state.checked = now
-	if !holds_focus(state) do focus(state)
+	if !state.backend.focused(state.backend.userdata) {
+		state.backend.focus(state.backend.userdata)
+	}
 }
 
-// ---------------------------------------------------------------- the float, over the CLI
-
-// The reader is a file rather than a quoted argument: `--command` carries one string
-// through hexe's own parsing, and a shell loop with quotes in it does not survive that
-// intact.
-// The reader is a file rather than a quoted argument: `--command` carries one string
-// through hexe's own parsing, and a shell loop with quotes in it does not survive that
-// intact.
-//
-// Split in two and joined, never formatted. `fmt.aprintf` reads `{` as the start of a
-// verb, so putting this through it turned every `{ ...; }` group into
-// `%!(MISSING CLOSE BRACE)` -- a script `sh` refused, in a float that closed the
-// instant it opened, reported by the CLI as a clean exit 0.
+// Preview reader script split around the FIFO path.
 READER_HEAD :: `#!/bin/sh
 # Written by trek. One line in, one screen out; EOF ends it and the float closes.
 child_pid=""
@@ -501,28 +361,10 @@ runtime_dir :: proc(allocator := context.allocator) -> string {
 }
 
 
-// The environment for the float, with this pane's own identity in it.
-//
-// A pod inherits `HEXE_PANE_UUID` from whoever launched it rather than being given its
-// own, so trek can be carrying the uuid of the pane that *opened* it -- measured: a
-// trek float held the uuid of the terminal that spawned it. `hexe terminal float`
-// routes on that variable, so leaving it alone asks hexe to put the preview beside
-// somebody else's pane, in whatever session that is.
-pane_env :: proc(state: ^Preview, rect: Rect, allocator: runtime.Allocator) -> []string {
-	current, err := os.environ(allocator)
-	if err != nil || rect.uuid == "" do return nil
-	out := make([dynamic]string, 0, len(current) + 1, allocator)
-	for entry in current {
-		if strings.has_prefix(entry, "HEXE_PANE_UUID=") do continue
-		append(&out, entry)
-	}
-	append(&out, fmt.aprintf("HEXE_PANE_UUID=%s", rect.uuid, allocator = allocator))
-	return out[:]
-}
-
-open :: proc(state: ^Preview, rect: Rect) -> bool {
+// Create the preview FIFO and reader script and open the write descriptor.
+prepare_channel :: proc(state: ^Preview) -> (string, bool) {
 	dir := runtime_dir(context.temp_allocator)
-	if os.make_directory_all(dir) != nil && !os.exists(dir) do return false
+	if os.make_directory_all(dir) != nil && !os.exists(dir) do return "", false
 	_ = os.chmod(dir, os.Permissions{.Read_User, .Write_User, .Execute_User})
 
 	pid := os.get_pid()
@@ -531,101 +373,98 @@ open :: proc(state: ^Preview, rect: Rect) -> bool {
 
 	os.remove(state.fifo_path)
 	path := strings.clone_to_cstring(state.fifo_path, context.temp_allocator)
-	if posix.mkfifo(path, {.IRUSR, .IWUSR}) != .OK do return false
+	if posix.mkfifo(path, {.IRUSR, .IWUSR}) != .OK do return "", false
 
 	script := strings.concatenate({READER_HEAD, state.fifo_path, READER_TAIL}, context.temp_allocator)
-	if os.write_entire_file(state.script_path, transmute([]byte)script) != nil do return false
+	if os.write_entire_file(state.script_path, transmute([]byte)script) != nil do return "", false
 
-	// Read-write so the open does not block waiting for a reader, and so the reader
-	// never sees EOF while trek is alive.
-	//
-	// CLOEXEC is the part that took a test to find: without it the float hexe spawns
-	// below inherits this descriptor, so it is a writer too, and closing trek's copy
-	// leaves the reader waiting on a pipe that can never end. The preview would then
-	// outlive every way of dismissing it.
 	state.fifo = posix.open(path, {.RDWR, .NONBLOCK, .CLOEXEC})
-	if state.fifo < 0 do return false
+	if state.fifo < 0 do return "", false
 
-	command := fmt.aprintf("sh %s", state.script_path, allocator = context.temp_allocator)
-	// `--size` states a shift from centre where geometry states a centre, so the same
-	// place has to be said differently to the two APIs.
-	size := fmt.aprintf(
-		"%d,%d,%d,%d",
-		rect.width,
-		rect.height,
-		rect.x - 50,
-		rect.y - 50,
-		allocator = context.temp_allocator,
-	)
-	// Real descriptors, not nil. `Process_Desc` treats a nil handle as "shut that
-	// stream down", so a child spawned with three nils has no stdin, stdout or stderr
-	// -- and `hexe terminal float` then fails without being able to say so. That is a
-	// float that never appears and an empty log to explain it.
-	null, null_err := os.open("/dev/null", os.O_RDWR)
-	if null_err != nil do return false
-	defer os.close(null)
-
-	description := os.Process_Desc {
-		env = pane_env(state, rect, context.temp_allocator),
-		stdin = null,
-		stdout = null,
-		stderr = null,
-		command = []string {
-			"hexe", "terminal", "float",
-			"--title", "preview",
-			"--size", size,
-			"--command", command,
-		},
-	}
-	// Never waited on: the CLI blocks for the float's whole life by design, and what
-	// ends it is the fifo closing rather than anything trek does to this process.
-	_, err := os.process_start(description)
-	if err != nil do return false
-	return true
+	return fmt.aprintf("sh %s", state.script_path, allocator = context.temp_allocator), true
 }
 
-// ---------------------------------------------------------------- what trek calls
-
-// Returns what to say in the footer, which is nothing when there is nothing to say.
+// Toggle preview via the configured backend and return a footer status string.
 toggle :: proc(state: ^Preview) -> string {
-	if !state.available do return "preview needs hexe"
+	if !state.available do return "no preview provider configured"
 	if state.active {
 		close(state)
 		return "preview off"
 	}
-	state.saved = self(state)
-	if !state.saved.known do return "preview needs a float to sit beside"
-	explorer, beside, room := split(state.saved, state.shrink)
-	if !room do return "no room beside the explorer"
 
-	// Open first, step aside second. Opening a float puts every other float back at the
-	// position it was declared with, so an explorer that moved before this would be
-	// moved back underneath the preview -- which is exactly how the two ended up on top
-	// of each other.
-	if !open(state, beside) {
+	req := Open_Request {
+		title  = "preview",
+		shrink = state.shrink,
+	}
+	explorer: Rect
+	beside: Rect
+
+	if state.backend.has_geometry {
+		saved, gerr := state.backend.geometry(state.backend.userdata, state.allocator)
+		if !saved.known {
+			delete(saved.id, state.allocator)
+			if gerr != "" {
+				defer delete(gerr, state.allocator)
+				return set_status(state, gerr)
+			}
+			return "preview could not read pane geometry"
+		}
+		delete(state.saved.id, state.allocator)
+		state.saved = saved
+		room: bool
+		explorer, beside, room = split(state.saved, state.shrink)
+		if !room {
+			delete(state.saved.id, state.allocator)
+			state.saved = {}
+			return "no room beside the explorer"
+		}
+		beside.id = state.saved.id
+		explorer.id = state.saved.id
+		req.has_rect = true
+		req.rect = beside
+		req.width = beside.width
+	} else {
+		req.width = clamp(state.shrink, MIN_PREVIEW, 80) if state.shrink > 0 else 50
+	}
+
+	command, ch_ok := prepare_channel(state)
+	if !ch_ok {
 		close(state)
 		return "preview could not start"
 	}
-	move(state, explorer)
+	req.command = command
+	req.fifo = state.fifo_path
+	req.script = state.script_path
 
-	// Say it rather than assume it. If the move did not take -- an older hexe does not
-	// serve `geometry` on a pane's socket -- the two would be sitting on top of each
-	// other, and no preview is better than one covering the thing it describes.
-	standing := self(state)
-	if !standing.known || overlaps(standing, beside) {
+	opened, oerr := state.backend.open(state.backend.userdata, req)
+	if !opened {
 		close(state)
-		return "this hexe cannot move the explorer aside"
+		if oerr != "" {
+			defer delete(oerr, state.allocator)
+			return set_status(state, oerr)
+		}
+		return "preview could not start"
+	}
+	state.opened = true
+
+	if state.backend.has_geometry && state.backend.has_move {
+		state.backend.move(state.backend.userdata, explorer)
+		state.moved = true
+		standing, _ := state.backend.geometry(state.backend.userdata, context.temp_allocator)
+		if !standing.known || overlaps(standing, beside) {
+			close(state)
+			return "preview could not move explorer aside"
+		}
 	}
 
-	// Opening a float takes the cursor with it, and the explorer is what the keys are
-	// for. An older hexe refuses this too; the preview is still worth having.
-	focus(state)
+	if state.backend.has_focus {
+		state.backend.focus(state.backend.userdata)
+	}
 	state.active = true
 	return "preview on"
 }
 
-// Hand over whatever is selected now. Called with every snapshot, so the guard against
-// re-sending an unchanged path is what keeps a redraw from re-running `bat`.
+// Send the currently selected path to the running preview reader.
 follow :: proc(state: ^Preview, path: string) {
 	if !state.active || state.fifo < 0 do return
 	if path == state.shown do return
@@ -635,8 +474,6 @@ follow :: proc(state: ^Preview, path: string) {
 
 	line := fmt.aprintf("%s\n", path, allocator = context.temp_allocator)
 	written := posix.write(state.fifo, raw_data(line), uint(len(line)))
-	// A reader that went away leaves the pipe with nobody on the other end. That is
-	// the preview being closed by hand, not an error.
 	if written < 0 do close(state)
 }
 
@@ -655,11 +492,22 @@ close :: proc(state: ^Preview) {
 		delete(state.script_path, state.allocator)
 		state.script_path = ""
 	}
-	if state.active && state.saved.known {
-		move(state, state.saved)
-		focus(state)
+	if state.opened && state.backend.has_close {
+		state.backend.close(state.backend.userdata)
 	}
+	if state.moved && state.saved.known {
+		if state.backend.has_move {
+			state.backend.move(state.backend.userdata, state.saved)
+		}
+		if state.backend.has_focus {
+			state.backend.focus(state.backend.userdata)
+		}
+	}
+	delete(state.saved.id, state.allocator)
+	state.saved = {}
 	delete(state.shown, state.allocator)
 	state.shown = ""
+	state.opened = false
+	state.moved = false
 	state.active = false
 }
