@@ -1,6 +1,8 @@
 package ui
 
 import "base:runtime"
+import "core:fmt"
+import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
@@ -61,11 +63,29 @@ Shell :: struct {
 	sidebar_items:        [dynamic]decor.Sidebar_Icon_Item,
 	sidebar_help_row:     int,
 	sidebar_icon_scale:   int,
+	dialog_layer_active:  bool,
+	dialog_rect:          tui.Rect,
+	dialog_ansi:          string,
+	dialog_pills:         [dynamic]decor.Dialog_Pill,
 	preview_active:       bool,
 	menu_entries:    [dynamic]model.Menu_Entry,
 	preferences:     ^settings.Preferences,
-	allocator:       runtime.Allocator,
-	quit:            bool,
+	drag_armed:      bool,
+	drag_start_x:    int,
+	drag_start_y:    int,
+	drag_path:          string,
+	pending_drag:       [dynamic]string,
+	select_mode:        bool,
+	marked:             [dynamic]string,
+	batch_targets:      [dynamic]string,
+	dialog_title_owned: string,
+	dnd_drop_pending:   bool,
+	dnd_hover_active:   bool,
+	dnd_drop_x:         int,
+	dnd_drop_y:         int,
+	dnd_rx_buf:         [dynamic]byte,
+	allocator:          runtime.Allocator,
+	quit:               bool,
 }
 
 shell_init :: proc(shell: ^Shell, allocator := context.allocator) {
@@ -75,6 +95,13 @@ shell_init :: proc(shell: ^Shell, allocator := context.allocator) {
 	shell.menu_entries = make([dynamic]model.Menu_Entry, allocator)
 	shell.help_lines = make([dynamic]string, allocator)
 	shell.sidebar_items = make([dynamic]decor.Sidebar_Icon_Item, allocator)
+	shell.dialog_pills = make([dynamic]decor.Dialog_Pill, allocator)
+	shell.pending_drag = make([dynamic]string, allocator)
+	shell.marked = make([dynamic]string, allocator)
+	shell.batch_targets = make([dynamic]string, allocator)
+	shell.dnd_rx_buf = make([dynamic]byte, allocator)
+	shell.drag_path = strings.clone("", allocator)
+	shell.dialog_title_owned = strings.clone("", allocator)
 	shell.selected = -1
 	shell.hover = -1
 	shell.hover_tab = -1
@@ -88,6 +115,102 @@ shell_set_footer :: proc(shell: ^Shell, message: string) {
 	shell.footer = strings.clone(message, shell.allocator)
 }
 
+shell_set_dialog_title :: proc(shell: ^Shell, title: string) -> string {
+	delete(shell.dialog_title_owned)
+	shell.dialog_title_owned = strings.clone(title, shell.allocator)
+	return shell.dialog_title_owned
+}
+
+shell_mark_bg :: proc(shell: ^Shell) -> tui.Color {
+	if shell != nil && shell.config != nil && shell.config.settings.mark_color_set {
+		return tui.Color{kind = .Indexed, index = u8(clamp(shell.config.settings.mark_color, 0, 255))}
+	}
+	return tui.MARKED_BG
+}
+
+shell_is_marked :: proc(shell: ^Shell, path: string) -> bool {
+	if path == "" do return false
+	for p in shell.marked {
+		if p == path do return true
+	}
+	return false
+}
+
+shell_clear_marks :: proc(shell: ^Shell) {
+	was_select := shell.select_mode
+	for p in shell.marked do delete(p, shell.allocator)
+	clear(&shell.marked)
+	shell.select_mode = false
+	if was_select do shell_set_footer(shell, "")
+}
+
+shell_clear_batch_targets :: proc(shell: ^Shell) {
+	for p in shell.batch_targets do delete(p, shell.allocator)
+	clear(&shell.batch_targets)
+}
+
+shell_toggle_mark :: proc(shell: ^Shell, path: string) -> bool {
+	if path == "" do return false
+	for p, i in shell.marked {
+		if p == path {
+			delete(p, shell.allocator)
+			ordered_remove(&shell.marked, i)
+			return false
+		}
+	}
+	append(&shell.marked, strings.clone(path, shell.allocator))
+	return true
+}
+
+shell_prune_hidden_marks :: proc(shell: ^Shell) {
+	if len(shell.marked) == 0 do return
+	i := 0
+	for i < len(shell.marked) {
+		found := false
+		for &r in shell.rows {
+			if r.selectable && r.path == shell.marked[i] {
+				found = true
+				break
+			}
+		}
+		if !found {
+			delete(shell.marked[i], shell.allocator)
+			ordered_remove(&shell.marked, i)
+		} else {
+			i += 1
+		}
+	}
+	if shell.select_mode && len(shell.marked) == 0 {
+		shell.select_mode = false
+		shell_set_footer(shell, "")
+	} else if shell.select_mode {
+		shell_update_select_footer(shell)
+	}
+}
+
+shell_update_select_footer :: proc(shell: ^Shell) {
+	if !shell.select_mode {
+		shell_set_footer(shell, "")
+		return
+	}
+	msg := fmt.tprintf("◆ SELECT %d  ·  d del  ·  r rename  ·  n new  ·  a all  ·  esc", len(shell.marked))
+	shell_set_footer(shell, msg)
+}
+
+shell_capture_batch_targets :: proc(shell: ^Shell) -> int {
+	shell_clear_batch_targets(shell)
+	if len(shell.marked) > 0 {
+		for p in shell.marked {
+			append(&shell.batch_targets, strings.clone(p, shell.allocator))
+		}
+		return len(shell.batch_targets)
+	}
+	if row := shell_selected_row(shell); row != nil && row.path != "" {
+		append(&shell.batch_targets, strings.clone(row.path, shell.allocator))
+	}
+	return len(shell.batch_targets)
+}
+
 shell_destroy :: proc(shell: ^Shell) {
 	tabpkg.rows_destroy(&shell.rows)
 	for &tab in shell.tabs do tabpkg.tab_destroy(&tab)
@@ -97,6 +220,17 @@ shell_destroy :: proc(shell: ^Shell) {
 	delete(shell.menu_entries)
 	delete(shell.help_lines)
 	delete(shell.sidebar_items)
+	delete(shell.dialog_ansi)
+	delete(shell.dialog_pills)
+	for p in shell.pending_drag do delete(p, shell.allocator)
+	delete(shell.pending_drag)
+	shell_clear_marks(shell)
+	delete(shell.marked)
+	shell_clear_batch_targets(shell)
+	delete(shell.batch_targets)
+	delete(shell.dialog_title_owned)
+	delete(shell.dnd_rx_buf)
+	delete(shell.drag_path)
 	overlay_destroy(&shell.overlay)
 	shell^ = {}
 }
@@ -289,6 +423,7 @@ shell_apply_lua_pending :: proc(shell: ^Shell) {
 }
 
 shell_change_root :: proc(shell: ^Shell, root: string) {
+	shell_clear_marks(shell)
 	if shell.config != nil do luaconfig.engine_set_root(shell.config, root)
 	for &tab in shell.tabs {
 		if tab.name == "tree" do continue
@@ -354,6 +489,7 @@ shell_switch_tab :: proc(shell: ^Shell, index: int) {
 	shell.hover = -1
 	shell.hover_tab = -1
 	shell.hover_help = false
+	shell_clear_marks(shell)
 	result := tabpkg.tab_focus(shell_active_tab(shell))
 	if result.message != "" do shell_set_footer(shell, result.message)
 	if result.quit do shell.quit = true
@@ -508,6 +644,7 @@ shell_apply_result :: proc(shell: ^Shell, result: tabpkg.Tab_Result) {
 		if shell.preferences != nil do _ = settings.preferences_save(shell.preferences)
 		shell_reload(shell)
 		shell_apply_selection(shell, result)
+		shell_prune_hidden_marks(shell)
 	}
 	if result.open_menu {
 		shell_open_menu(shell)
@@ -526,10 +663,223 @@ action_needs_prompt :: proc(action: model.Action) -> (string, bool) {
 	return "", false
 }
 
+shell_ensure_cursor :: proc(shell: ^Shell, prev := 0) {
+	if shell.selected >= 0 && shell.selected < len(shell.rows) && shell.rows[shell.selected].selectable do return
+	if len(shell.rows) == 0 {
+		shell.selected = -1
+		return
+	}
+	start := clamp(prev, 0, len(shell.rows) - 1)
+	for i := start; i < len(shell.rows); i += 1 {
+		if shell.rows[i].selectable {
+			shell.selected = i
+			shell.snap = true
+			return
+		}
+	}
+	for i := start - 1; i >= 0; i -= 1 {
+		if shell.rows[i].selectable {
+			shell.selected = i
+			shell.snap = true
+			return
+		}
+	}
+	shell.selected = -1
+}
+
 shell_run_action :: proc(shell: ^Shell, action: model.Action, value := "") {
 	tab := shell_active_tab(shell)
+	if tab == nil do return
+	prev_sel := shell.selected
+	if action == .Batch_Delete {
+		defer shell_clear_batch_targets(shell)
+		deleted := 0
+		failed := 0
+		for target, i in shell.batch_targets {
+			// Skip descendants whose ancestor directory is already in this batch.
+			covered := false
+			for other, j in shell.batch_targets {
+				if i != j && other != target && model.path_within(other, target) {
+					covered = true
+					break
+				}
+			}
+			if covered do continue
+			if model.delete_entry(target) == nil {
+				deleted += 1
+			} else {
+				failed += 1
+			}
+		}
+		shell_clear_marks(shell)
+		shell_apply_result(shell, tabpkg.tab_key(tab, tui.Key{code = .Rune, rune = 'r'}, shell_selected_row(shell)))
+		shell_ensure_cursor(shell, prev_sel)
+		if failed > 0 && deleted > 0 {
+			unit := deleted == 1 ? "item" : "items"
+			shell_set_footer(shell, fmt.tprintf("⚠ deleted %d %s, %d failed", deleted, unit, failed))
+		} else if deleted > 0 {
+			unit := deleted == 1 ? "item" : "items"
+			shell_set_footer(shell, fmt.tprintf("✓ deleted %d %s", deleted, unit))
+		} else {
+			shell_set_footer(shell, "could not delete entry")
+		}
+		return
+	}
+	if action == .Batch_Rename {
+		defer shell_clear_batch_targets(shell)
+		if value == "" || len(shell.batch_targets) == 0 {
+			shell_clear_marks(shell)
+			shell_set_footer(shell, "invalid name")
+			return
+		}
+		// Sort targets deepest-first so renaming a parent does not break a marked child path.
+		order := make([dynamic]int, 0, len(shell.batch_targets), context.temp_allocator)
+		for i in 0 ..< len(shell.batch_targets) do append(&order, i)
+		for i := 0; i < len(order); i += 1 {
+			for j := i + 1; j < len(order); j += 1 {
+				if len(shell.batch_targets[order[j]]) > len(shell.batch_targets[order[i]]) {
+					order[i], order[j] = order[j], order[i]
+				}
+			}
+		}
+
+		src_paths := make([dynamic]string, 0, len(order), context.temp_allocator)
+		dst_paths := make([dynamic]string, 0, len(order), context.temp_allocator)
+		for ord_idx, seq_i in order {
+			old_p := shell.batch_targets[ord_idx]
+			new_base: string
+			if len(order) == 1 {
+				if _, ok := model.validate_name(value); !ok {
+					shell_clear_marks(shell)
+					shell_set_footer(shell, "invalid name")
+					return
+				}
+				new_base = value
+			} else {
+				base := filepath.base(old_p)
+				nb, ok := model.batch_rename_name(base, value, seq_i + 1, context.temp_allocator)
+				if !ok {
+					shell_clear_marks(shell)
+					shell_set_footer(shell, "invalid batch rename pattern")
+					return
+				}
+				new_base = nb
+			}
+			parent := filepath.dir(old_p, context.temp_allocator)
+			new_p, jerr := filepath.join({parent, new_base}, context.temp_allocator)
+			if jerr != nil {
+				shell_clear_marks(shell)
+				shell_set_footer(shell, "invalid batch rename pattern")
+				return
+			}
+			append(&src_paths, old_p)
+			append(&dst_paths, new_p)
+		}
+
+		// Reject duplicate destination paths and existing files not being moved away in this batch.
+		for dp, i in dst_paths {
+			for dp2, j in dst_paths {
+				if i != j && dp == dp2 {
+					shell_clear_marks(shell)
+					shell_set_footer(shell, "rename collision: duplicate target")
+					return
+				}
+			}
+			if dp == src_paths[i] do continue
+			is_batch_src := false
+			for sp in src_paths {
+				if sp == dp {
+					is_batch_src = true
+					break
+				}
+			}
+			if !is_batch_src {
+				if ex, ex_err := os.lstat(dp, context.temp_allocator); ex_err == nil {
+					os.file_info_delete(ex, context.temp_allocator)
+					shell_clear_marks(shell)
+					shell_set_footer(shell, fmt.tprintf("target exists: %s", filepath.base(dp)))
+					return
+				}
+			}
+		}
+
+		// Two-phase rename via temp names so cyclic/swapping renames never overwrite each other.
+		tmp_paths := make([dynamic]string, 0, len(src_paths), context.temp_allocator)
+		staged := 0
+		for sp, i in src_paths {
+			if sp == dst_paths[i] {
+				append(&tmp_paths, sp)
+				continue
+			}
+			parent := filepath.dir(sp, context.temp_allocator)
+			tmp_name := fmt.tprintf(".trek-rn-%d-%d", shell_now_ms(), i)
+			tp, jerr := filepath.join({parent, tmp_name}, context.temp_allocator)
+			if jerr != nil || model.rename_entry(sp, tp) != nil {
+				for k := 0; k < i; k += 1 {
+					if tmp_paths[k] != src_paths[k] do _ = model.rename_entry(tmp_paths[k], src_paths[k])
+				}
+				shell_clear_marks(shell)
+				shell_set_footer(shell, "could not rename entry")
+				return
+			}
+			append(&tmp_paths, tp)
+			staged += 1
+		}
+		renamed := 0
+		for tp, i in tmp_paths {
+			if tp == src_paths[i] do continue
+			if model.rename_entry(tp, dst_paths[i]) == nil {
+				renamed += 1
+			} else {
+				_ = model.rename_entry(tp, src_paths[i])
+			}
+		}
+		shell_clear_marks(shell)
+		shell_apply_result(shell, tabpkg.tab_key(tab, tui.Key{code = .Rune, rune = 'r'}, shell_selected_row(shell)))
+		shell_ensure_cursor(shell, prev_sel)
+		if renamed == 1 && len(dst_paths) == 1 {
+			shell_set_footer(shell, fmt.tprintf("✓ renamed → %s", filepath.base(dst_paths[0])))
+		} else if renamed > 0 {
+			shell_set_footer(shell, fmt.tprintf("✓ renamed %d items", renamed))
+		} else {
+			shell_set_footer(shell, "no files renamed")
+		}
+		return
+	}
+	if action == .New_File && tab.name == "tree" {
+		raw_name := strings.trim_space(value)
+		is_folder := strings.has_suffix(raw_name, "/")
+		clean_name := strings.trim_right(raw_name, "/")
+		if _, ok := model.validate_name(clean_name); !ok {
+			shell_clear_marks(shell)
+			shell_set_footer(shell, "invalid name")
+			return
+		}
+		target_dir := ""
+		if r := shell_selected_row(shell); r != nil && r.path != "" {
+			target_dir = r.is_dir ? r.path : filepath.dir(r.path, context.temp_allocator)
+		} else if _, root, _, ok := tabpkg.tree_state(tab); ok {
+			target_dir = root
+		}
+		if target_dir == "" do return
+		full_p, jerr := filepath.join({target_dir, clean_name}, context.temp_allocator)
+		if jerr != nil do return
+		err := is_folder ? model.create_folder(full_p) : model.create_file(full_p)
+		if err != nil {
+			shell_clear_marks(shell)
+			shell_set_footer(shell, "could not create entry")
+			return
+		}
+		y := shell_selected_screen_y(shell)
+		sparks.emit_create(shell.sparks_emitter, is_folder, y, clean_name)
+		shell_clear_marks(shell)
+		shell_apply_result(shell, tabpkg.tab_key(tab, tui.Key{code = .Rune, rune = 'r'}, shell_selected_row(shell)))
+		shell_ensure_cursor(shell, prev_sel)
+		shell_set_footer(shell, fmt.tprintf("✓ created %s", raw_name))
+		return
+	}
 	row := shell_selected_row(shell)
-	if tab == nil || row == nil do return
+	if row == nil do return
 	y := shell_selected_screen_y(shell)
 	was_dir := row.is_dir
 	if action == .Change_Folder do shell_sync_preferences(shell)
@@ -552,6 +902,8 @@ shell_overlay_result :: proc(shell: ^Shell, result: Overlay_Result) {
 		shell_emit_dialog(shell, false)
 		overlay_close(&shell.overlay)
 		shell_clear_menu(shell)
+		shell_clear_batch_targets(shell)
+		if shell.select_mode do shell_update_select_footer(shell)
 		return
 	}
 	if !result.submit do return
@@ -655,6 +1007,91 @@ shell_key :: proc(shell: ^Shell, key: tui.Key, viewport: int) {
 	}
 	tab := shell_active_tab(shell)
 	row := shell_selected_row(shell)
+	if tab != nil && tab.name == "tree" {
+		if key.code == .Rune && key.rune == ' ' {
+			if row != nil && row.selectable && row.path != "" {
+				shell.select_mode = true
+				_ = shell_toggle_mark(shell, row.path)
+				if len(shell.marked) == 0 {
+					shell.select_mode = false
+				}
+				shell_update_select_footer(shell)
+			} else if !shell.select_mode {
+				shell.select_mode = true
+				shell_update_select_footer(shell)
+			} else {
+				shell_clear_marks(shell)
+				shell_update_select_footer(shell)
+			}
+			return
+		}
+		if shell.select_mode {
+			if key.code == .Escape {
+				shell_clear_marks(shell)
+				shell_set_footer(shell, "selection cleared")
+				return
+			}
+			if key.code == .Rune && key.rune == 'j' {
+				shell_select_delta(shell, 1, viewport)
+				return
+			}
+			if key.code == .Rune && key.rune == 'k' {
+				shell_select_delta(shell, -1, viewport)
+				return
+			}
+			if key.code == .Rune && key.rune == 'a' {
+				all_marked := true
+				selectable_n := 0
+				for &r in shell.rows {
+					if !r.selectable || r.path == "" do continue
+					selectable_n += 1
+					if !shell_is_marked(shell, r.path) {
+						all_marked = false
+						break
+					}
+				}
+				if all_marked && selectable_n > 0 {
+					shell_clear_marks(shell)
+				} else {
+					for &r in shell.rows {
+						if r.selectable && r.path != "" && !shell_is_marked(shell, r.path) {
+							append(&shell.marked, strings.clone(r.path, shell.allocator))
+						}
+					}
+				}
+				shell_update_select_footer(shell)
+				return
+			}
+			if key.code == .Delete || (key.code == .Rune && key.rune == 'd') {
+				n := shell_capture_batch_targets(shell)
+				if n > 0 {
+					title := n == 1 ? fmt.tprintf("Delete %s permanently?", filepath.base(shell.batch_targets[0])) : fmt.tprintf("Delete %d selected item(s) permanently?", n)
+					overlay_confirm(&shell.overlay, shell_set_dialog_title(shell, title), .Batch_Delete)
+					sparks.emit_danger(shell.sparks_emitter, true, "delete")
+					shell_emit_dialog(shell, true)
+				}
+				return
+			}
+			if key.code == .Rune && key.rune == 'n' {
+				overlay_prompt(&shell.overlay, shell_set_dialog_title(shell, "New file (end with / for folder)"), .New_File, "")
+				shell_emit_dialog(shell, true)
+				return
+			}
+			if key.code == .Rune && key.rune == 'r' {
+				n := shell_capture_batch_targets(shell)
+				if n == 1 {
+					initial := filepath.base(shell.batch_targets[0])
+					overlay_prompt(&shell.overlay, shell_set_dialog_title(shell, "Rename"), .Batch_Rename, initial)
+					shell_emit_dialog(shell, true)
+				} else if n > 1 {
+					title := fmt.tprintf("Batch rename %d items (old/new or name{{n}})", n)
+					overlay_prompt(&shell.overlay, shell_set_dialog_title(shell, title), .Batch_Rename, "")
+					shell_emit_dialog(shell, true)
+				}
+				return
+			}
+		}
+	}
 	was_dir := row != nil && row.is_dir
 	was_expanded := row != nil && row.expanded
 	y := shell_selected_screen_y(shell)
@@ -693,6 +1130,9 @@ shell_paste :: proc(shell: ^Shell, value: string) {
 }
 
 shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
+	if mouse.action == .Release {
+		shell.drag_armed = false
+	}
 	viewport := shell_viewport_height(shell, height)
 	if mouse.action == .Scroll_Up {
 		shell_wheel(shell, -3, viewport)
@@ -737,16 +1177,194 @@ shell_mouse :: proc(shell: ^Shell, mouse: tui.Mouse_Event, width, height: int) {
 	body_top := HEADER_HEIGHT
 	if mouse.y < body_top || mouse.y >= height - shell_footer_height(shell) do return
 	index := shell_row_at_line(shell, shell.scroll + mouse.y - body_top)
+	if mouse.action == .Release {
+		shell.drag_armed = false
+		return
+	}
 	if mouse.action == .Move {
 		shell.hover = index
+		if shell.drag_armed && shell.drag_path != "" {
+			dx := mouse.x - shell.drag_start_x
+			dy := mouse.y - shell.drag_start_y
+			if dx < 0 do dx = -dx
+			if dy < 0 do dy = -dy
+			if dx >= 2 || dy >= 2 {
+				shell.drag_armed = false
+				for p in shell.pending_drag do delete(p, shell.allocator)
+				clear(&shell.pending_drag)
+				if shell.select_mode && len(shell.marked) > 0 {
+					for p in shell.marked {
+						append(&shell.pending_drag, strings.clone(p, shell.allocator))
+					}
+				} else {
+					append(&shell.pending_drag, strings.clone(shell.drag_path, shell.allocator))
+				}
+			}
+		}
 		return
 	}
 	if mouse.action == .Press && index >= 0 && shell.rows[index].selectable {
 		shell.selected = index
+		if mouse.button == 0 && shell.rows[index].path != "" {
+			shell.drag_armed = true
+			shell.drag_start_x = mouse.x
+			shell.drag_start_y = mouse.y
+			delete(shell.drag_path)
+			shell.drag_path = strings.clone(shell.rows[index].path, shell.allocator)
+		}
 		if mouse.button == 2 {
 			shell_open_menu(shell)
 		}
 	}
+}
+
+shell_take_pending_drag :: proc(shell: ^Shell, allocator := context.allocator) -> [dynamic]string {
+	out := make([dynamic]string, allocator)
+	for p in shell.pending_drag {
+		append(&out, strings.clone(p, allocator))
+		delete(p, shell.allocator)
+	}
+	clear(&shell.pending_drag)
+	return out
+}
+
+shell_drop_target_dir :: proc(shell: ^Shell, local_y, height: int) -> string {
+	body_top := HEADER_HEIGHT
+	if local_y >= body_top && local_y < height - shell_footer_height(shell) {
+		index := shell_row_at_line(shell, shell.scroll + local_y - body_top)
+		if index >= 0 && index < len(shell.rows) && shell.rows[index].path != "" {
+			if shell.rows[index].is_dir {
+				return shell.rows[index].path
+			}
+			return filepath.dir(shell.rows[index].path, context.temp_allocator)
+		}
+	}
+	tab := shell_active_tab(shell)
+	if tab != nil {
+		if _, root, _, ok := tabpkg.tree_state(tab); ok && root != "" {
+			return root
+		}
+	}
+	return ""
+}
+
+DND_MAX_RX_BYTES :: 1024 * 1024
+
+shell_dnd :: proc(shell: ^Shell, body: string, width, height, offset_x, offset_y: int) -> string {
+	_ = width
+	ev := tui.dnd_parse_osc72(body, context.allocator)
+	defer tui.dnd_event_destroy(&ev)
+
+	switch ev.kind {
+	case .Hover:
+		if ev.x < 0 || ev.y < 0 {
+			shell.hover = -1
+			if shell.dnd_hover_active {
+				shell.dnd_hover_active = false
+				if shell.select_mode {
+					shell_update_select_footer(shell)
+				} else {
+					shell_set_footer(shell, "")
+				}
+			}
+			return ""
+		}
+		ly := ev.y - offset_y
+		body_top := HEADER_HEIGHT
+		if ly >= body_top && ly < height - shell_footer_height(shell) {
+			shell.hover = shell_row_at_line(shell, shell.scroll + ly - body_top)
+		} else {
+			shell.hover = -1
+		}
+		has_uri := len(ev.mimes) == 0 || tui.dnd_mime_index(ev.mimes[:], "text/uri-list") > 0
+		shell.dnd_hover_active = has_uri
+		if has_uri {
+			if tgt := shell_drop_target_dir(shell, ly, height); tgt != "" {
+				shell_set_footer(shell, fmt.tprintf("⇣ drop into %s", filepath.base(tgt)))
+			}
+		}
+		return tui.dnd_accept_hover_seq(has_uri)
+	case .Drop:
+		shell.dnd_hover_active = false
+		shell.dnd_drop_x = ev.x - offset_x
+		shell.dnd_drop_y = ev.y - offset_y
+		clear(&shell.dnd_rx_buf)
+		idx := tui.dnd_mime_index(ev.mimes[:], "text/uri-list")
+		if idx == 0 && len(ev.mimes) == 0 do idx = 1
+		if idx == 0 {
+			shell.dnd_drop_pending = false
+			return tui.dnd_end_seq(false)
+		}
+		shell.dnd_drop_pending = true
+		return tui.dnd_read_request_seq(idx, context.temp_allocator)
+	case .Data_Chunk:
+		if !shell.dnd_drop_pending do return ""
+		if len(ev.data) > 0 {
+			if len(shell.dnd_rx_buf) + len(ev.data) > DND_MAX_RX_BYTES {
+				clear(&shell.dnd_rx_buf)
+				shell.dnd_drop_pending = false
+				shell_set_footer(shell, "drop ignored: payload too large")
+				return tui.dnd_end_seq(false)
+			}
+			append(&shell.dnd_rx_buf, ..ev.data)
+		}
+		if ev.more do return ""
+		if len(shell.dnd_rx_buf) == 0 do return ""
+		shell.dnd_drop_pending = false
+		raw := string(shell.dnd_rx_buf[:])
+		paths := tui.dnd_parse_file_uri_list(raw, context.temp_allocator)
+		defer {
+			for p in paths do delete(p, context.temp_allocator)
+			delete(paths)
+		}
+		clear(&shell.dnd_rx_buf)
+		dst_dir := shell_drop_target_dir(shell, shell.dnd_drop_y, height)
+		if dst_dir == "" || len(paths) == 0 {
+			shell_set_footer(shell, "drop ignored: no target folder")
+			return tui.dnd_end_seq(false)
+		}
+		copied := 0
+		last_err := ""
+		for src in paths {
+			err_msg, ok := model.copy_entry_into(src, dst_dir)
+			if ok {
+				copied += 1
+			} else if err_msg != "" {
+				last_err = err_msg
+			}
+		}
+		if copied > 0 {
+			tab := shell_active_tab(shell)
+			if tab != nil {
+				shell_apply_result(shell, tabpkg.tab_key(tab, tui.Key{code = .Rune, rune = 'r'}, shell_selected_row(shell)))
+			}
+			unit := copied == 1 ? "item" : "items"
+			msg := fmt.tprintf("⇣ dropped %d %s → %s", copied, unit, filepath.base(dst_dir))
+			shell_set_footer(shell, msg)
+		} else if last_err != "" {
+			shell_set_footer(shell, last_err)
+		}
+		return tui.dnd_end_seq(copied > 0)
+	case .Error:
+		clear(&shell.dnd_rx_buf)
+		shell.dnd_drop_pending = false
+		shell.dnd_hover_active = false
+		shell.hover = -1
+		shell_set_footer(shell, "drop failed")
+		return tui.dnd_end_seq(false)
+	case .End, .Cancel:
+		clear(&shell.dnd_rx_buf)
+		shell.dnd_drop_pending = false
+		shell.dnd_hover_active = false
+		shell.hover = -1
+		if shell.select_mode {
+			shell_update_select_footer(shell)
+		}
+		return ""
+	case .None, .Query_Reply:
+		return ""
+	}
+	return ""
 }
 
 shell_icon_scale :: proc(shell: ^Shell) -> int {
@@ -778,11 +1396,15 @@ shell_content_gutter :: proc(shell: ^Shell) -> int {
 }
 
 shell_cursor_position :: proc(shell: ^Shell, width, height: int) -> (int, int, bool) {
+	if shell.dialog_layer_active do return 0, 0, false
 	if shell.overlay.kind == .Prompt {
 		rect := overlay_rect(&shell.overlay, width, height)
-		input_width := max(rect.width - 6, 0)
-		column := min(tui.text_width(string(shell.overlay.input[:])), input_width)
-		return rect.x + 4 + column, rect.y + 1, true
+		pad_x := min(OVERLAY_PAD, max((rect.width - 4) / 2, 0))
+		field_x := rect.x + 1 + pad_x
+		field_w := max(rect.width - 2 - pad_x * 2, 1)
+		view_w := max(field_w - 2, 0)
+		column := min(tui.text_width(string(shell.overlay.input[:])), view_w)
+		return field_x + 1 + column, min(rect.y + 2, rect.y + rect.height - 2), true
 	}
 	if shell.overlay.kind != .None do return 0, 0, false
 	row := shell_selected_row(shell)
@@ -1096,6 +1718,7 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 	total := shell_total_height(shell)
 	body_width := content_width
 	if total > viewport do body_width = max(body_width - 1, 0)
+	mark_style := tui.Style{bg = shell_mark_bg(shell)}
 	line := -shell.scroll
 	for &row, index in shell.rows {
 		height := max(row.height, 1)
@@ -1106,6 +1729,7 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 		if line >= viewport do break
 		y := body_top + max(line, 0)
 		visible_height := min(height, viewport - max(line, 0))
+		is_marked := shell_is_marked(shell, row.path)
 		style := tui.PLAIN_STYLE
 		if shell.selected == index && shell.selected >= 0 {
 			if row.kind == .Commit_Box {
@@ -1113,11 +1737,22 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 			} else {
 				style = selected_style
 			}
+		} else if is_marked {
+			style = mark_style
 		} else if shell.hover == index {
 			style = hover_style
 		}
 		fill_rect(buffer, tui.Rect{x = content_x, y = y, width = body_width, height = visible_height}, style)
 		tui.render_node(buffer, layout, &row.node, tui.Rect{x = content_x, y = y, width = body_width, height = visible_height}, style)
+		if is_marked && line >= 0 && body_width >= 3 {
+			rail_style := tui.Style{fg = tui.ACCENT, bg = style.bg, attrs = {.Bold}}
+			tui.buffer_set(buffer, content_x, y, tui.Cell{rune = '▎', style = rail_style})
+			tui.buffer_set(buffer, content_x + body_width - 2, y, tui.Cell{rune = '✓', style = rail_style})
+		} else if shell.dnd_hover_active && shell.hover == index && row.is_dir && line >= 0 && body_width >= 10 {
+			drop_style := tui.Style{fg = tui.ACCENT, bg = style.bg, attrs = {.Bold}}
+			tui.buffer_set(buffer, content_x, y, tui.Cell{rune = '▎', style = drop_style})
+			tui.buffer_draw_text(buffer, content_x + body_width - 7, y, "⇣ drop", drop_style, 6)
+		}
 		line += height
 	}
 	if len(shell.rows) == 0 && shell.decor_client != nil && shell.decor_client.config.empty != "" {
@@ -1155,13 +1790,42 @@ shell_render :: proc(shell: ^Shell, buffer: ^tui.Buffer, layout: ^tui.Layout) {
 			footer_drawn = true
 		}
 	}
-	if !footer_drawn && shell.footer != "" {
+	if !footer_drawn && shell.select_mode {
+		fx := content_x
+		avail := max(content_width - 1, 0)
+		badge := fmt.tprintf(" ◆ SELECT %d ", len(shell.marked))
+		badge_style := tui.Style{fg = tui.BUTTON_FG, bg = tui.BUTTON_BG, attrs = {.Bold}}
+		n := tui.buffer_draw_text(buffer, fx, footer_y, badge, badge_style, avail)
+		fx += n
+		avail -= n
+		if avail > 2 {
+			hints := "  d del · r rename · n new · a all · esc"
+			hint_s := tui.truncate_text(hints, avail)
+			defer delete(hint_s)
+			tui.buffer_draw_text(buffer, fx, footer_y, hint_s, tui.Style{fg = tui.RAMP_MUTED, attrs = {.Dim}}, avail)
+		}
+	} else if !footer_drawn && shell.footer != "" {
 		footer_style := tui.Style{attrs = {.Dim, .Italic}}
 		footer := tui.truncate_text(shell.footer, max(content_width - 1, 0))
 		defer delete(footer)
 		tui.buffer_draw_text(buffer, content_x, footer_y, footer, footer_style, max(content_width - 1, 0))
 	}
-	overlay_render(&shell.overlay, buffer, shell.decor_client, dctx, now_ms)
+	shell.dialog_layer_active = false
+	shell.dialog_rect = {}
+	delete(shell.dialog_ansi)
+	shell.dialog_ansi = ""
+	clear(&shell.dialog_pills)
+	if shell.overlay.kind != .None && tui.ext_osc_caps().has_44200 {
+		if drect, dansi, dok := overlay_render_glass(&shell.overlay, buffer.width, buffer.height, &shell.dialog_pills, shell.allocator); dok {
+			shell.dialog_layer_active = true
+			shell.dialog_rect = drect
+			shell.dialog_ansi = dansi
+		} else {
+			overlay_render(&shell.overlay, buffer, shell.decor_client, dctx, now_ms)
+		}
+	} else {
+		overlay_render(&shell.overlay, buffer, shell.decor_client, dctx, now_ms)
+	}
 }
 
 // The hover action glyphs drawn hard right of the header.
@@ -1216,10 +1880,12 @@ SHELL_HELP_COMMON := []string{
 SHELL_HELP_TREE := []string{
 	"",
 	"Explorer",
-	"  a          tree / explorer mode",
+	"  Space      select mode (mark / batch ops / multi-drag)",
+	"  a          tree / explorer mode (in select: mark all)",
 	"  → ←        enter a folder / go up",
 	"  .          hidden files",
-	"  r          reread the folder",
+	"  r          reread folder (in select: rename / batch)",
+	"  n / d      new file / delete (in select mode)",
 	"  c          collapse everything",
 }
 

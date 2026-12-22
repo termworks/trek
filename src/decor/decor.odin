@@ -136,9 +136,11 @@ Sidebar_Layer :: struct {
 	last_content:     string,
 	act_active:       bool,
 	last_act_cfg:     string,
+	last_act_uikit:   string,
 	last_act_content: string,
 	hov_active:       bool,
 	last_hov_cfg:     string,
+	last_hov_uikit:   string,
 	last_hov_content: string,
 	allocator:        runtime.Allocator,
 }
@@ -249,6 +251,13 @@ client_destroy :: proc(client: ^Client) {
 }
 
 term_has_osc :: proc(code: string) -> bool {
+	caps := tui.ext_osc_caps()
+	switch code {
+	case "44200": if caps.has_44200 do return true
+	case "44300": if caps.has_44300 do return true
+	case "44401": if caps.has_44401 do return true
+	case "44600": if caps.has_44600 do return true
+	}
 	spec, ok := os.lookup_env("TERM_EXT_OSC", context.temp_allocator)
 	if !ok || spec == "" do return false
 	rest := spec
@@ -838,8 +847,10 @@ sidebar_layer_destroy :: proc(sl: ^Sidebar_Layer) {
 	delete(sl.last_uikit)
 	delete(sl.last_content)
 	delete(sl.last_act_cfg)
+	delete(sl.last_act_uikit)
 	delete(sl.last_act_content)
 	delete(sl.last_hov_cfg)
+	delete(sl.last_hov_uikit)
 	delete(sl.last_hov_content)
 	sl^ = {}
 }
@@ -875,8 +886,8 @@ sidebar_layer_clear :: proc(sl: ^Sidebar_Layer, active_tty: bool) {
 	if !sl.active && !sl.act_active && !sl.hov_active do return
 	if active_tty {
 		out := strings.builder_make(context.temp_allocator)
-		if sl.hov_active do strings.write_string(&out, "\x1b]44200;free;layer=trek.sb.hover\x1b\\")
-		if sl.act_active do strings.write_string(&out, "\x1b]44200;free;layer=trek.sb.active\x1b\\")
+		if sl.hov_active do strings.write_string(&out, "\x1b]44600;del;id=trek.sb.hover;anim=0\x1b\\\x1b]44200;free;layer=trek.sb.hover\x1b\\")
+		if sl.act_active do strings.write_string(&out, "\x1b]44600;del;id=trek.sb.active;anim=0\x1b\\\x1b]44200;free;layer=trek.sb.active\x1b\\")
 		if sl.active do strings.write_string(&out, "\x1b]44600;del;id=trek.sidebar;anim=0\x1b\\\x1b]44200;free;layer=trek.sidebar\x1b\\")
 		if s := strings.to_string(out); len(s) > 0 do _, _ = os.write_string(os.stdout, s)
 	}
@@ -887,8 +898,10 @@ sidebar_layer_clear :: proc(sl: ^Sidebar_Layer, active_tty: bool) {
 	delete(sl.last_uikit); sl.last_uikit = ""
 	delete(sl.last_content); sl.last_content = ""
 	delete(sl.last_act_cfg); sl.last_act_cfg = ""
+	delete(sl.last_act_uikit); sl.last_act_uikit = ""
 	delete(sl.last_act_content); sl.last_act_content = ""
 	delete(sl.last_hov_cfg); sl.last_hov_cfg = ""
+	delete(sl.last_hov_uikit); sl.last_hov_uikit = ""
 	delete(sl.last_hov_content); sl.last_hov_content = ""
 }
 
@@ -1006,15 +1019,36 @@ sidebar_layer_flush :: proc(
 			sl.hov_active = true
 		}
 		ha := layer.hover_a if layer.has_hover_a else 85
-		hcfg := fmt.aprintf(
-			"layer=trek.sb.hover;z=3;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=%dc;panel_bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0",
-			x, y + hover_row, w, scale, layer.hover_bg, ha, band_px, band_py,
-			allocator = context.temp_allocator,
-		)
+		hcfg: string
+		if use_uikit {
+			hcfg = fmt.aprintf(
+				"layer=trek.sb.hover;z=3;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=%dc;panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0",
+				x, y + hover_row, w, scale,
+				allocator = context.temp_allocator,
+			)
+		} else {
+			hcfg = fmt.aprintf(
+				"layer=trek.sb.hover;z=3;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=%dc;panel_bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0",
+				x, y + hover_row, w, scale, layer.hover_bg, ha, band_px, band_py,
+				allocator = context.temp_allocator,
+			)
+		}
 		if hcfg != sl.last_hov_cfg {
 			fmt.sbprintf(&out, "\x1b]44200;cfg;%s\x1b\\", hcfg)
 			delete(sl.last_hov_cfg)
 			sl.last_hov_cfg = strings.clone(hcfg, sl.allocator)
+		}
+		if use_uikit {
+			huk := fmt.aprintf(
+				"set;id=trek.sb.hover;role=panel;layer=trek.sb.hover;z=3;state=focused;decor=none;bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0;shadow=0;blur=0;anim=0",
+				layer.hover_bg, ha, band_px, band_py,
+				allocator = context.temp_allocator,
+			)
+			if huk != sl.last_hov_uikit {
+				fmt.sbprintf(&out, "\x1b]44600;%s\x1b\\", huk)
+				delete(sl.last_hov_uikit)
+				sl.last_hov_uikit = strings.clone(huk, sl.allocator)
+			}
 		}
 		hcnt: string
 		if scale > 1 {
@@ -1028,9 +1062,10 @@ sidebar_layer_flush :: proc(
 			sl.last_hov_content = strings.clone(hcnt, sl.allocator)
 		}
 	} else if sl.hov_active {
-		strings.write_string(&out, "\x1b]44200;free;layer=trek.sb.hover\x1b\\")
+		strings.write_string(&out, "\x1b]44600;del;id=trek.sb.hover;anim=0\x1b\\\x1b]44200;free;layer=trek.sb.hover\x1b\\")
 		sl.hov_active = false
 		delete(sl.last_hov_cfg); sl.last_hov_cfg = ""
+		delete(sl.last_hov_uikit); sl.last_hov_uikit = ""
 		delete(sl.last_hov_content); sl.last_hov_content = ""
 	}
 
@@ -1041,15 +1076,36 @@ sidebar_layer_flush :: proc(
 		}
 		aa := layer.active_a if layer.has_active_a else 100
 		afg := layer.active_fg if layer.has_active_fg else 0
-		acfg := fmt.aprintf(
-			"layer=trek.sb.active;z=4;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=%dc;panel_bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0",
-			x, y + active_row, w, scale, layer.active_bg, aa, band_px, band_py,
-			allocator = context.temp_allocator,
-		)
+		acfg: string
+		if use_uikit {
+			acfg = fmt.aprintf(
+				"layer=trek.sb.active;z=4;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=%dc;panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0",
+				x, y + active_row, w, scale,
+				allocator = context.temp_allocator,
+			)
+		} else {
+			acfg = fmt.aprintf(
+				"layer=trek.sb.active;z=4;pin=1;vis=1;local=1;clip=1;rx=%dc;ry=%dc;rw=%dc;rh=%dc;panel_bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0",
+				x, y + active_row, w, scale, layer.active_bg, aa, band_px, band_py,
+				allocator = context.temp_allocator,
+			)
+		}
 		if acfg != sl.last_act_cfg {
 			fmt.sbprintf(&out, "\x1b]44200;cfg;%s\x1b\\", acfg)
 			delete(sl.last_act_cfg)
 			sl.last_act_cfg = strings.clone(acfg, sl.allocator)
+		}
+		if use_uikit {
+			auk := fmt.aprintf(
+				"set;id=trek.sb.active;role=panel;layer=trek.sb.active;z=4;state=focused;decor=none;bg=%s;panel_a=%d;pad_x=%d;pad_y=%d;border_w=0;radius=0;shadow=0;blur=0;anim=0",
+				layer.active_bg, aa, band_px, band_py,
+				allocator = context.temp_allocator,
+			)
+			if auk != sl.last_act_uikit {
+				fmt.sbprintf(&out, "\x1b]44600;%s\x1b\\", auk)
+				delete(sl.last_act_uikit)
+				sl.last_act_uikit = strings.clone(auk, sl.allocator)
+			}
 		}
 		acnt: string
 		if scale > 1 {
@@ -1063,9 +1119,10 @@ sidebar_layer_flush :: proc(
 			sl.last_act_content = strings.clone(acnt, sl.allocator)
 		}
 	} else if sl.act_active {
-		strings.write_string(&out, "\x1b]44200;free;layer=trek.sb.active\x1b\\")
+		strings.write_string(&out, "\x1b]44600;del;id=trek.sb.active;anim=0\x1b\\\x1b]44200;free;layer=trek.sb.active\x1b\\")
 		sl.act_active = false
 		delete(sl.last_act_cfg); sl.last_act_cfg = ""
+		delete(sl.last_act_uikit); sl.last_act_uikit = ""
 		delete(sl.last_act_content); sl.last_act_content = ""
 	}
 
