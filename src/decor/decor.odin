@@ -251,6 +251,7 @@ client_destroy :: proc(client: ^Client) {
 }
 
 term_has_osc :: proc(code: string) -> bool {
+	if tui.ext_osc_disabled() do return false
 	caps := tui.ext_osc_caps()
 	switch code {
 	case "44200": if caps.has_44200 do return true

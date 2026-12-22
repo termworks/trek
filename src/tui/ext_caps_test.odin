@@ -22,4 +22,11 @@ test_ext_osc_parse_spec_and_probe_replies :: proc(t: ^testing.T) {
 	testing.expect(t, !ext_osc_parse_probe_replies(&plain, transmute([]byte)(string("\x1b[?62;4c"))))
 	testing.expect(t, !plain.has_44200)
 	testing.expect(t, !plain.has_44600)
+
+	testing.expect(t, ext_osc_disabled_value("1"))
+	testing.expect(t, ext_osc_disabled_value("true"))
+	testing.expect(t, !ext_osc_disabled_value(""))
+	testing.expect(t, !ext_osc_disabled_value("0"))
+	testing.expect(t, !ext_osc_disabled_value("false"))
+	testing.expect(t, !ext_osc_disabled_value("off"))
 }
