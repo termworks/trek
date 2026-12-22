@@ -41,7 +41,20 @@ term_ext_osc_has :: proc(spec: string, code: string) -> bool {
 	return false
 }
 
+no_osc44xxx :: proc() -> bool {
+	val, ok := os.lookup_env("NO_OSC44XXX", context.temp_allocator)
+	if !ok do return false
+	s := strings.trim_space(val)
+	if len(s) == 0 do return false
+	if strings.equal_fold(s, "0") || strings.equal_fold(s, "false") ||
+	   strings.equal_fold(s, "no") || strings.equal_fold(s, "off") {
+		return false
+	}
+	return true
+}
+
 detect_enabled :: proc(override_set: bool, override_val: bool) -> bool {
+	if no_osc44xxx() do return false
 	if override_set do return override_val
 	if v, ok := os.lookup_env("TREK_SPARK", context.temp_allocator); ok {
 		return env_truthy(v)

@@ -45,7 +45,24 @@ ext_osc_parse_spec :: proc(spec: string) -> Ext_Osc_Caps {
 	return caps
 }
 
+ext_osc_disabled_value :: proc(val: string) -> bool {
+	s := strings.trim_space(val)
+	if len(s) == 0 do return false
+	if strings.equal_fold(s, "0") || strings.equal_fold(s, "false") ||
+	   strings.equal_fold(s, "no") || strings.equal_fold(s, "off") {
+		return false
+	}
+	return true
+}
+
+ext_osc_disabled :: proc() -> bool {
+	val, ok := os.lookup_env("NO_OSC44XXX", context.temp_allocator)
+	if !ok do return false
+	return ext_osc_disabled_value(val)
+}
+
 ext_osc_from_env :: proc() -> Ext_Osc_Caps {
+	if ext_osc_disabled() do return {}
 	spec, ok := os.lookup_env("TERM_EXT_OSC", context.temp_allocator)
 	if !ok || spec == "" do return {}
 	return ext_osc_parse_spec(spec)
@@ -130,6 +147,7 @@ ext_osc_parse_probe_replies :: proc(caps: ^Ext_Osc_Caps, data: []byte) -> bool {
 }
 
 ext_osc_caps :: proc() -> Ext_Osc_Caps {
+	if ext_osc_disabled() do return {}
 	if !g_ext_osc_initialized {
 		return ext_osc_from_env()
 	}
@@ -149,6 +167,10 @@ ext_osc_reset_caps :: proc() {
 // Probe the outer terminal for OSC 44200/44300/44600 when TERM_EXT_OSC does not
 // already advertise them, using a DA1 sentinel to return immediately on non-term hosts.
 terminal_probe_ext_osc :: proc(terminal: ^Terminal) {
+	if ext_osc_disabled() {
+		ext_osc_set_caps({})
+		return
+	}
 	caps := ext_osc_from_env()
 	defer ext_osc_set_caps(caps)
 	if caps.has_44200 && caps.has_44300 && caps.has_44600 do return
