@@ -612,6 +612,38 @@ push_json_value :: proc(L: ^clua.State, value: json.Value, depth := 0) {
 	}
 }
 
+// Write all bytes to a stream socket, retrying on EINTR.
+unix_send_all :: proc(fd: posix.FD, data: []byte) -> bool {
+	sent := 0
+	for sent < len(data) {
+		rem := len(data) - sent
+		n := posix.send(fd, raw_data(data[sent:]), uint(rem), {})
+		if n < 0 {
+			if posix.get_errno() == .EINTR do continue
+			return false
+		}
+		if n == 0 do return false
+		sent += int(n)
+	}
+	return true
+}
+
+// Read exactly len(buf) bytes from a stream socket, retrying on EINTR.
+unix_recv_all :: proc(fd: posix.FD, buf: []byte) -> bool {
+	got := 0
+	for got < len(buf) {
+		rem := len(buf) - got
+		n := posix.recv(fd, raw_data(buf[got:]), uint(rem), {})
+		if n < 0 {
+			if posix.get_errno() == .EINTR do continue
+			return false
+		}
+		if n == 0 do return false
+		got += int(n)
+	}
+	return true
+}
+
 // Open a Unix stream socket with send/recv timeouts and write a 4-byte length-prefixed frame.
 unix_connect_and_send :: proc(sock_path, payload: string, timeout_ms: int) -> (posix.FD, bool) {
 	fd := posix.socket(.UNIX, .STREAM)
@@ -632,7 +664,11 @@ unix_connect_and_send :: proc(sock_path, payload: string, timeout_ms: int) -> (p
 		return -1, false
 	}
 	for b, idx in path_bytes do address.sun_path[idx] = c.char(b)
-	if posix.connect(fd, cast(^posix.sockaddr)&address, posix.socklen_t(size_of(posix.sockaddr_un))) != .OK {
+	for {
+		if posix.connect(fd, cast(^posix.sockaddr)&address, posix.socklen_t(size_of(posix.sockaddr_un))) == .OK {
+			break
+		}
+		if posix.get_errno() == .EINTR do continue
 		posix.close(fd)
 		return -1, false
 	}
@@ -643,8 +679,7 @@ unix_connect_and_send :: proc(sock_path, payload: string, timeout_ms: int) -> (p
 		byte(len(payload) >> 8),
 		byte(len(payload)),
 	}
-	if posix.send(fd, raw_data(header[:]), 4, {}) != 4 ||
-	   posix.send(fd, raw_data(payload), uint(len(payload)), {}) != int(len(payload)) {
+	if !unix_send_all(fd, header[:]) || !unix_send_all(fd, transmute([]byte)payload) {
 		posix.close(fd)
 		return -1, false
 	}
@@ -694,7 +729,7 @@ host_sys_unix_rpc :: proc "c" (L: ^clua.State) -> c.int {
 	defer posix.close(fd)
 
 	reply_header: [4]byte
-	if posix.recv(fd, raw_data(reply_header[:]), 4, {}) != 4 {
+	if !unix_recv_all(fd, reply_header[:]) {
 		clua.pushnil(L)
 		return 1
 	}
@@ -705,14 +740,9 @@ host_sys_unix_rpc :: proc "c" (L: ^clua.State) -> c.int {
 	}
 
 	body := make([]byte, length, context.temp_allocator)
-	read := 0
-	for read < length {
-		count := posix.recv(fd, raw_data(body[read:]), uint(length - read), {})
-		if count <= 0 {
-			clua.pushnil(L)
-			return 1
-		}
-		read += count
+	if !unix_recv_all(fd, body) {
+		clua.pushnil(L)
+		return 1
 	}
 
 	parsed, err := json.parse(body, allocator = context.temp_allocator)

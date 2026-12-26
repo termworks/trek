@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.24] - 2026-12-26
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Retry unix socket I/O on EINTR
+
 ## [0.1.23] - 2026-12-22
 
 ### <!-- 0 -->⛰️  Features
